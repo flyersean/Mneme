@@ -71,6 +71,17 @@ def _read_shipped_md(name: str, fallback: str = "") -> str:
 DEFAULT_INSTRUCTIONS = {
     "system_prompt": _read_shipped_md("system_prompt", "You are a helpful AI assistant."),
     "system_prompt_memory": _read_shipped_md("system_prompt_memory", "You are a helpful AI assistant."),
+    # Compact "this is already a setting" index. Injected into the fixed system
+    # prompt ahead of the memory manual so an agent recognises a configurable
+    # capability instead of coding a duplicate. Deliberately short — the full
+    # reference is a tool call (list_config_keys / describe_setting), which reads
+    # the running process and cannot go stale.
+    "capability_index": _read_shipped_md("capability_index", ""),
+    # Agent mode line (agent.mode: coding | conversational). The mission is
+    # role-neutral; this is the only coding-specific text, so a conversational
+    # instance is never primed to "run the build and the tests".
+    "agent_mode_coding": _read_shipped_md("agent_mode_coding", ""),
+    "agent_mode_conversational": _read_shipped_md("agent_mode_conversational", ""),
     "explore": (
         "\n\n=== EXPLORE DIRECTIVE (user-requested) ===\n"
         "The user explicitly asked you to try a NEW method not covered by your "
@@ -336,6 +347,9 @@ DEFAULT_INSTRUCTIONS = {k: v.strip() for k, v in DEFAULT_INSTRUCTIONS.items()}
 INSTRUCTION_META = {
     "system_prompt": ("always — fixed system prompt (full build, injected as a system message)", "", "_system_prompt_block"),
     "system_prompt_memory": ("always — fixed system prompt (memory-only build, MEMORY_ONLY=1)", "", "_system_prompt_block"),
+    "capability_index": ("always — compact 'already a setting' index, injected between the mission and the memory manual", "", "_system_prompt_block"),
+    "agent_mode_coding": ("agent.mode is coding (or auto with the harness enabled) — coding-agent behaviour line", "", "_system_prompt_block"),
+    "agent_mode_conversational": ("agent.mode is conversational — chat-assistant behaviour line", "", "_system_prompt_block"),
     "explore": ("user explicitly asks for a NEW method", "", "_explore_directive"),
     "capability_edge": ("task type is a flagged edge → hard stop: build/reuse", "{{problem_type}}", "_capability_directive"),
     "overcome": ("model is stuck (N consecutive failures / M rounds), hard stop", "{{problem_type}} {{reason}}", "_overcome_directive"),
@@ -372,6 +386,9 @@ INSTRUCTION_META = {
 INSTRUCTION_ORDER = [
     "system_prompt",             # always — fixed system prompt (full build)
     "system_prompt_memory",      # always — fixed system prompt (memory-only build)
+    "capability_index",          # always — "check the config before coding" index
+    "agent_mode_coding",         # agent.mode: coding
+    "agent_mode_conversational", # agent.mode: conversational
     "meta_principles_header",     # always — context build, every turn
     "system_directives_header",   # always — context build, every turn
     "user_preferences_header",    # always — context build, every turn

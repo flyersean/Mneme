@@ -29,6 +29,7 @@ import numpy as np
 
 from mneme.util import _extract_text, _sniff_mime
 from mneme.mcp_client import get_manager
+from mneme import config_tool as _config_tool
 
 # ─── Config (env-set by mneme_proxy's config loader before first use) ────
 NATIVE_TOOLS_MODE = os.environ.get("MNEME_NATIVE_TOOLS", "auto")   # auto | on | off
@@ -288,23 +289,19 @@ FETCH_URL_TOOL = {
     "type": "function",
     "function": {
         "name": "fetch_url",
+        # Mechanical only. The research POLICY ("snippets are leads, not answers",
+        # "do search then fetch in the same turn") lives once in the memory manual
+        # / capability index, not duplicated into every request's tool schema.
         "description": (
             "Fetch ONE web page and return its CLEAN text (HTML/CSS/JS stripped) — the actual "
-            "page content, not a snippet. USE THIS whenever you need a specific fact (a price, "
-            "address, phone number, menu item, version, date, quote) from a page you have a URL "
-            "for. This is the ONLY way to read real page content: web_search returns snippets, "
-            "which are leads, NOT answers. If your answer would rest on a snippet, you have not "
-            "finished — call fetch_url on the best URL first.\n"
-            "\n"
-            "Use it instead of `bash curl` (curl returns raw HTML with scripts and markup; this "
-            "returns readable text). Works on ordinary sites. If it returns empty text or a "
-            "JS-only shell (a page that loads its content with JavaScript — React/Streamlit apps, "
-            "leaderboards), retry the SAME url with render_js: true, which renders the page in a "
-            "headless browser and reads the result. If that still fails (login/bot wall), say so "
-            "rather than guessing at the contents.\n"
-            "\n"
-            "Mneme saves the FULL page text to memory as page:<domain> chunks; you see a bounded "
-            "head+tail window, and can retrieve any detail later with search_memory."
+            "page content, not a snippet. This is the READ half of web research: web_search "
+            "returns snippets, this returns the page. Use it instead of `bash curl` (curl returns raw HTML "
+            "with scripts and markup). Works on ordinary sites. If it returns empty text or a "
+            "JS-only shell (React/Streamlit apps, leaderboards), retry the SAME url with "
+            "render_js: true to render it in a headless browser. If that still fails (login/bot "
+            "wall), say so rather than guessing at the contents. Mneme saves the FULL page text "
+            "to memory as page:<domain> chunks; you see a bounded head+tail window and can "
+            "retrieve any detail later with search_memory."
         ),
         "parameters": {
             "type": "object",
@@ -321,28 +318,18 @@ WEB_SEARCH_TOOL = {
     "type": "function",
     "function": {
         "name": "web_search",
+        # Mechanical only — see the fetch_url note above. The two-step
+        # search-then-fetch POLICY is stated once in the memory manual.
         "description": (
             "Search the web and return the top results — each with a title, URL, and a SHORT "
-            "SNIPPET. Use this to DISCOVER which pages have an answer, or to find a library, "
+            "SNIPPET. Use it to DISCOVER which pages have an answer, or to find a library, "
             "service, or documentation you don't know the URL of.\n"
             "\n"
-            "IMPORTANT — snippets are leads, not answers. A snippet is a fragment the search "
-            "engine chose to show; it is frequently truncated, out of date, or missing the exact "
-            "number you need. Never answer a question about a specific fact (price, address, "
-            "phone, date, version) from a snippet, and never present a snippet as though you "
-            "read the page.\n"
-            "\n"
-            "The web workflow is TWO steps:\n"
-            "  1. web_search(\"query\")              -> find candidate URLs\n"
-            "  2. fetch_url(\"<best url>\")          -> read the actual page, THEN answer\n"
-            "Do step 2 in the SAME turn as step 1. Do not stop after searching and report back "
-            "what the snippets said — that is an incomplete answer. Pick the most authoritative "
-            "URL (the official site or primary source beats an aggregator or a forum summary) "
-            "and fetch it. If the first fetch doesn't contain the answer, fetch a second URL "
-            "from the results before giving up.\n"
-            "\n"
-            "Backend is chosen automatically: DeepSeek's native search API when the chat "
-            "provider is DeepSeek, otherwise DuckDuckGo/Brave."
+            "Web research is TWO steps: web_search finds pages, fetch_url reads them. Do both "
+            "in the same turn. Snippets are leads, not answers — never state a specific fact "
+            "(price, address, phone, date, version, quote) taken only from a snippet; call "
+            "fetch_url on the best URL and read the actual page. Backend is chosen "
+            "automatically (DeepSeek native search, else DuckDuckGo/Brave)."
         ),
         "parameters": {
             "type": "object",
@@ -815,7 +802,9 @@ RESTORE_SKILL_TOOL = {
 SKILL_WRITE_TOOLS = (CREATE_SKILL_TOOL, EDIT_SKILL_TOOL, DELETE_SKILL_TOOL, EXPORT_SKILL_TOOL, RESTORE_SKILL_TOOL)
 
 
-READONLY_SERVER_TOOLS = (SEARCH_MEMORY_TOOL, READ_CHUNK_TOOL, LIST_CHUNKS_TOOL, MNEME_HEALTH_TOOL, LIST_TOOLS_TOOL, READ_TOOL_TOOL, READ_IMAGE_TOOL, READ_FILE_TOOL, FETCH_URL_TOOL, WEB_SEARCH_TOOL, INSPECT_RUN_TOOL, SEARCH_SKILLS_TOOL)
+READONLY_SERVER_TOOLS = (SEARCH_MEMORY_TOOL, READ_CHUNK_TOOL, LIST_CHUNKS_TOOL, MNEME_HEALTH_TOOL, LIST_TOOLS_TOOL, READ_TOOL_TOOL, READ_IMAGE_TOOL, READ_FILE_TOOL, FETCH_URL_TOOL, WEB_SEARCH_TOOL, INSPECT_RUN_TOOL, SEARCH_SKILLS_TOOL,
+                         _config_tool.LIST_CONFIG_KEYS_TOOL, _config_tool.DESCRIBE_SETTING_TOOL,
+                         _config_tool.DESCRIBE_MEMORY_FORMAT_TOOL)
 
 # Curation tools (retract/restore memory). Registered separately because they are
 # gated by their own config flags rather than MNEME_TOOL_<NAME>, and because they
@@ -2088,6 +2077,12 @@ def execute_readonly_tool(name, args):
     """Dispatch a read-only registry tool (list_tools/read_tool/read_image/read_file/fetch_url) or web_search."""
     if name == "mneme_health":
         return _exec_health(args)
+    if name == "list_config_keys":
+        return _config_tool.list_config_keys((args or {}).get("section"), (args or {}).get("query"))
+    if name == "describe_setting":
+        return _config_tool.describe_setting((args or {}).get("key", ""))
+    if name == "describe_memory_format":
+        return _config_tool.describe_memory_format()
     if name == "list_tools":
         return _exec_list_tools((args or {}).get("query") or None, (args or {}).get("problem_type") or None)
     if name == "read_tool":

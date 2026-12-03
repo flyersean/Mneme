@@ -251,7 +251,7 @@ class Scheduler:
         started = []
         for job in self.jobs.claim_due(now):
             last = self.engine.ledger.get_run(job["last_run_id"]) if job["last_run_id"] else None
-            if last is not None and not job["overlap"] and last["status"] not in TERMINAL_STATES:
+            if last is not None and not job["overlap"] and last["status"] not in TERMINAL_STATES and last["status"] != "paused":
                 self.jobs.record_skip(job["job_id"], f"previous run {last['run_id']} still {last['status']}")
                 continue
             try:

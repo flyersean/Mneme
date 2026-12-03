@@ -581,7 +581,7 @@ class Ledger:
         """Runs left in an active state by a process that is gone (crash/restart)."""
         out = []
         now = time.time()
-        for run in self.list_runs(status=ACTIVE_STATES, limit=10_000):
+        for run in self.list_runs(status=ACTIVE_STATES | {"paused"}, limit=10_000):
             if (run.get("meta") or {}).get("external"):
                 continue  # driven by an extension (e.g. the swarm) — never reclaimed/executed here
             owner = run.get("owner") or ""

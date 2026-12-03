@@ -932,7 +932,7 @@ def _template_owned_keys(model_template):
         return set(), {}
 
 
-def _common_yaml(instance_dir, db_path, port, inject, ctx_tokens, memory_only, mcp_servers=None, hot_reload=True, model_template="", embed_model=""):
+def _common_yaml(instance_dir, db_path, port, inject, ctx_tokens, memory_only, mcp_servers=None, hot_reload=True, model_template="", embed_model="", agent_profile=""):
     reserve, tool = _budget_parts(ctx_tokens)
     _mcp_block = _mcp_yaml(mcp_servers)
     _hot_reload_s = "true" if hot_reload else "false"
@@ -1141,6 +1141,17 @@ models: {{}}
 # command+args (the proxy spawns them); HTTP servers use a url.
 {_mcp_block}
 
+# Agent role + provisioning profile.
+#   mode: coding | conversational | auto
+#   profile: coding | research | conversational | story | ops  ("" = none)
+# A profile supplies DEFAULTS ONLY (agent.mode, harness.enabled, network posture);
+# anything set explicitly in this file wins. Resolved once at startup, never
+# swapped mid-session — the fixed prompt is a cacheable prefix.
+agent:
+  mode: auto
+  profile: "{agent_profile}"
+  instance_profile: true
+
 # Runtime behavior.
 runtime:
   hot_reload: {_hot_reload_s}   # true = config/prompts/swarm_config live-edit (changes apply immediately)
@@ -1155,7 +1166,7 @@ logging:
 """
 
 
-def write_config(backend, models, port, inject, memory_only, instance_dir, db_path, mcp_servers=None, hot_reload=True, model_template="", provider="openrouter", base_url=OR_BASE, key_env="OPENROUTER_API_KEY", embed_provider="", label_provider="", embed_backend="", label_backend="", utility_provider=""):
+def write_config(backend, models, port, inject, memory_only, instance_dir, db_path, mcp_servers=None, hot_reload=True, model_template="", provider="openrouter", base_url=OR_BASE, key_env="OPENROUTER_API_KEY", embed_provider="", label_provider="", embed_backend="", label_backend="", utility_provider="", agent_profile=""):
     """Write mneme.yaml for the chosen backend into this instance's config dir."""
     os.makedirs(instance_dir, exist_ok=True)
     inject_s = "true" if str(inject) == "1" else "false"
@@ -1167,7 +1178,7 @@ def write_config(backend, models, port, inject, memory_only, instance_dir, db_pa
     # Named `cfg_text`, not `yaml` — a local called `yaml` shadows the imported
     # PyYAML module for the rest of this function, which is a landmine for any
     # later edit that needs yaml.safe_load/dump here.
-    cfg_text = _common_yaml(instance_dir, db_path, port, inject_s, models.get("ctx_size", 64000), mo_s, mcp_servers, hot_reload, model_template, models.get("embed_model", ""))
+    cfg_text = _common_yaml(instance_dir, db_path, port, inject_s, models.get("ctx_size", 64000), mo_s, mcp_servers, hot_reload, model_template, models.get("embed_model", ""), agent_profile)
     # json.dumps() escaping is YAML-compatible inside double-quoted scalars, so a
     # custom model id containing a quote/backslash can't produce malformed YAML.
     # EMBED_BACKEND / LABEL_BACKEND pin a role to a transport that DIFFERS from the
@@ -2081,9 +2092,39 @@ def create_access_symlinks():
 
 
 # ── Main ─────────────────────────────────────────────────────────
+AGENT_PROFILE_CHOICES = ("coding", "research", "conversational", "story", "ops")
+
+
+def _cli_agent_profile():
+    """--profile <name> from the command line, or '' when absent.
+
+    Profiles are a PROVISIONING-TIME preset: they pre-select agent.mode and the
+    harness/network posture when an instance is created. They are deliberately not
+    a runtime swap — the fixed system prompt is a cacheable prefix, so swapping it
+    mid-session re-pays the whole prefill and makes a behaviour change
+    unattributable. Anything set explicitly in mneme.yaml still wins.
+    """
+    for i, a in enumerate(sys.argv):
+        val = None
+        if a == "--profile" and i + 1 < len(sys.argv):
+            val = sys.argv[i + 1]
+        elif a.startswith("--profile="):
+            val = a.split("=", 1)[1]
+        if val is not None:
+            val = val.strip().lower()
+            if val not in AGENT_PROFILE_CHOICES:
+                raise SystemExit(
+                    f"--profile must be one of {', '.join(AGENT_PROFILE_CHOICES)} (got {val!r})")
+            return val
+    return ""
+
+
 def main():
     global REPO_ROOT, MEMORY_DIR
     banner()
+    agent_profile = _cli_agent_profile()
+    if agent_profile:
+        print(f"  Agent profile: {agent_profile} (provisioning preset — explicit config still wins)")
     REPO_ROOT = find_repo()
     print(f"  Repo: {REPO_ROOT}")
     branch = detect_branch(REPO_ROOT)
@@ -2292,7 +2333,7 @@ def main():
             port=port, instance_dir=instance_dir, shared=shared_weights)
 
     # Write config + start script, then launch.
-    cfg_path = write_config(backend, models, port, inject, memory_only, instance_dir, db_path, mcp_servers, hot_reload, model_template, provider=provider, base_url=base_url, key_env=key_env, embed_provider=embed_provider, label_provider=label_provider, embed_backend=embed_backend, label_backend=label_backend)
+    cfg_path = write_config(backend, models, port, inject, memory_only, instance_dir, db_path, mcp_servers, hot_reload, model_template, provider=provider, base_url=base_url, key_env=key_env, embed_provider=embed_provider, label_provider=label_provider, embed_backend=embed_backend, label_backend=label_backend, agent_profile=agent_profile)
     # Persist the RESOLVED backend providers + transports (chat's when the role
     # followed the chat) so a sibling proxy re-pins the same embedder/labeler even
     # if its own chat provider differs — the shared-DB match rule depends on this.

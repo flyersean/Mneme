@@ -372,6 +372,31 @@ harness:
   scheduler: true
   scheduler_tick: 15
 
+# Agent role and provisioning profile.
+#
+# agent.mode — how the agent frames itself:
+#   coding          act, run the build, run the tests (an agent box)
+#   conversational  answer, discuss, don't reach for a shell
+#   auto            (default) defer to agent.profile, else coding when the harness
+#                   is enabled, else conversational
+#
+# agent.profile — a NAMED PRESET applied when the instance is created:
+#   coding | research | conversational | story | ops
+# A profile supplies DEFAULTS ONLY (agent.mode, harness.enabled, network posture);
+# anything you set explicitly in this file always wins. It is resolved once at
+# startup and never swapped mid-session — the fixed system prompt is a cacheable
+# prefix, so changing it mid-conversation re-pays the whole prefill and makes a
+# behaviour change unattributable. Use it to stand up a box for a job:
+#   mneme_setup.py --profile research
+#
+# agent.instance_profile — inject the one-line "what this instance can do" header
+# (mode, memory mode, harness on/off, scheduler, skills, network) into the system
+# prompt so the agent doesn't probe for capabilities it lacks. Default true.
+agent:
+  mode: auto
+  profile: ""
+  instance_profile: true
+
 # Runtime behavior.
 runtime:
   # Hot-reload master switch. true (default) = config + prompts + swarm_config are

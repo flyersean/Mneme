@@ -846,11 +846,22 @@ def test_instruction_sync_no_orphans_no_missing():
     from mneme.instructions import DEFAULT_INSTRUCTIONS
     names = set(DEFAULT_INSTRUCTIONS)
     call_re = _re.compile(r'_load_instruction\(\s*[\'"]([a-z_]+)[\'"]')
+    # Some prompts are injected by NAME rather than positionally, e.g.
+    # _jev_noul_verdict(..., instruction="harness_judge") loads the judge prompt
+    # itself. Count those too, or a wired prompt looks orphaned.
+    kw_re = _re.compile(r'instruction\s*=\s*[\'"]([a-z_]+)[\'"]')
+    # Prompts selected at runtime are named as string literals (the sync check
+    # cannot evaluate a branch), e.g. return "agent_mode_coding" if ... else
+    # "agent_mode_conversational". Count any literal that IS a known prompt name.
+    lit_re = _re.compile(r'[\'"]([a-z0-9_]{3,})[\'"]')
     used = set()
     paths = [os.path.join(_PROXY_DIR, "mneme_proxy.py")]
     paths += _glob.glob(os.path.join(_PROXY_DIR, "mneme", "**", "*.py"), recursive=True)
     for p in paths:
-        used.update(call_re.findall(open(p).read()))
+        src = open(p).read()
+        used.update(call_re.findall(src))
+        used.update(kw_re.findall(src))
+        used.update(n for n in lit_re.findall(src) if n in names)
     assert not (used - names), f"injection sites reference undefined instructions: {used - names}"
     assert not (names - used), f"defined instructions never injected anywhere: {names - used}"
 

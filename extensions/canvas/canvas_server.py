@@ -195,7 +195,7 @@ def export_as_pdf(text_content, filename):
         for line in text_content.split("\n"):
             try:
                 pdf.cell(0, 5, line.encode("latin-1", "replace").decode("latin-1"), new_x="LMARGIN", new_y="NEXT")
-            except:
+            except Exception:
                 pdf.cell(0, 5, "[encoding error]", new_x="LMARGIN", new_y="NEXT")
         return bytes(pdf.output())
     except ImportError:

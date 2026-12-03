@@ -91,6 +91,7 @@ from mneme.grading import (
     _verify_and_regrade,
 )
 import mneme.tools as mntools
+import mneme.config_tool as _config_tool
 import mneme.models_dev as models_dev
 import mneme.secrets_store as secrets_store
 import mneme.curation as curation
@@ -216,17 +217,25 @@ _CONFIG_ENV_MAP = {
     "sampling.max_tokens": "MNEME_MAX_TOKENS",
     "sampling.reasoning_enabled": "MNEME_REASONING_ENABLED",
     "sampling.reasoning_effort": "MNEME_REASONING_EFFORT",
+    "sampling.reasoning_budget": "MNEME_REASONING_BUDGET",
+    "sampling.mandatory_reasoning_budget": "MNEME_MANDATORY_REASONING_BUDGET",
+    "sampling.or_max_tokens": "MNEME_OR_MAX_TOKENS",
     "timeouts.chat_timeout": "MNEME_CHAT_TIMEOUT",
     "timeouts.ollama_chat_timeout": "MNEME_OLLAMA_CHAT_TIMEOUT",
     "timeouts.first_token_timeout": "MNEME_FIRST_TOKEN_TIMEOUT",
     "timeouts.stale_chunk_timeout": "MNEME_STALE_CHUNK_TIMEOUT",
+    "timeouts.non_stream_timeout": "MNEME_NON_STREAM_TIMEOUT",
     "timeouts.novelty_timeout": "MNEME_NOVELTY_TIMEOUT",
     "timeouts.embed_timeout": "MNEME_EMBED_TIMEOUT",
     "timeouts.label_timeout": "MNEME_LABEL_TIMEOUT",
     "timeouts.edge_failures": "MNEME_EDGE_FAILURES",
     "timeouts.edge_ratio": "MNEME_EDGE_RATIO",
+    "timeouts.retry_attempts": "MNEME_RETRY_ATTEMPTS",
+    "timeouts.retry_backoff_base": "MNEME_RETRY_BACKOFF_BASE",
+    "timeouts.retry_backoff_cap": "MNEME_RETRY_BACKOFF_CAP",
     "storage.chunk_dir": "MNEME_CHUNK_DIR",
     "storage.port": "MNEME_PORT",
+    "storage.bind": "MNEME_BIND",
     "storage.db_path": "MNEME_DB_PATH",
     "storage.proxy_index": "MNEME_PROXY_INDEX",
     "storage.inject_system": "MNEME_INJECT_SYSTEM",
@@ -235,6 +244,13 @@ _CONFIG_ENV_MAP = {
     "storage.staging_idle": "MNEME_STAGING_IDLE",
     "storage.context_recent_extra": "MNEME_CONTEXT_RECENT_EXTRA",
     "storage.belief_evolution": "MNEME_BELIEF_EVOLUTION",
+    "storage.chunk_header_time": "MNEME_CHUNK_HEADER_TIME",
+    "storage.image_gc_grace": "MNEME_IMAGE_GC_GRACE",
+    "storage.image_gc_interval": "MNEME_IMAGE_GC_INTERVAL",
+    "storage.reembed_poll": "MNEME_REEMBED_POLL",
+    "storage.reembed_max_fail": "MNEME_REEMBED_MAX_FAIL",
+    "storage.allow_reindex": "MNEME_ALLOW_REINDEX",
+    "storage.templates_file": "MNEME_TEMPLATES_FILE",
     # Memory curation (retraction / recurrence / provenance).
     #   curation.allow_model_retract      — model may retract directly (destructive)
     #   curation.allow_model_propose      — model may queue a retraction for human review
@@ -273,10 +289,16 @@ _CONFIG_ENV_MAP = {
     "caps.tool_followup_tokens": "MNEME_TOOL_FOLLOWUP_TOKENS",
     "caps.max_server_rounds": "MNEME_MAX_SERVER_ROUNDS",
     "caps.chunk_size": "MNEME_CHUNK_SIZE",
+    "caps.chunk_chars": "MNEME_CHUNK_CHARS",
+    "caps.chunk_fraction": "MNEME_CHUNK_FRACTION",
+    "caps.max_prompt_chars": "MNEME_MAX_PROMPT_CHARS",
     "caps.build_max_iterations": "MNEME_BUILD_MAX_ITERATIONS",
     "tools.native": "MNEME_NATIVE_TOOLS",
     "tools.dir": "MNEME_TOOLS_DIR",
     "tools.bash_timeout": "MNEME_TOOLS_BASH_TIMEOUT",
+    "tools.bash_log_max": "MNEME_BASH_LOG_MAX",
+    "tools.parallelism": "MNEME_TOOL_PARALLELISM",
+    "tools.feedback": "MNEME_TOOL_FEEDBACK",
     "tools.inject_min_similarity": "MNEME_TOOL_INJECT_MIN_SIMILARITY",
     "tools.inject_max": "MNEME_TOOL_INJECT_MAX",
     "tools.inject_tokens": "MNEME_TOOL_INJECT_TOKENS",
@@ -288,6 +310,8 @@ _CONFIG_ENV_MAP = {
     "tools.web_search": "MNEME_TOOL_WEB_SEARCH",
     "tools.inspect_run": "MNEME_TOOL_INSPECT_RUN",
     "tools.start_run": "MNEME_TOOL_START_RUN",
+    "tools.schedule_job": "MNEME_TOOL_SCHEDULE_JOB",
+    "tools.delete_runs": "MNEME_TOOL_DELETE_RUNS",
     "tools.delete_proxy": "MNEME_TOOL_DELETE_PROXY",
     "tools.search_skills": "MNEME_TOOL_SEARCH_SKILLS",
     "tools.create_skill": "MNEME_TOOL_CREATE_SKILL",
@@ -298,6 +322,24 @@ _CONFIG_ENV_MAP = {
     "runtime.hot_reload": "MNEME_HOT_RELOAD",
     "runtime.local_only": "MNEME_LOCAL_ONLY",
     "runtime.yolo": "MNEME_YOLO",
+    "runtime.access_log": "MNEME_ACCESS_LOG",
+    "runtime.debug_dump": "MNEME_DEBUG_DUMP",
+    "runtime.brownout_ram_pct": "MNEME_BROWNOUT_RAM_PCT",
+    "runtime.credit_floor": "MNEME_CREDIT_FLOOR",
+    "runtime.ask_reusable": "MNEME_ASK_REUSABLE",
+    "runtime.deferred_intent_nudge": "MNEME_DEFERRED_INTENT_NUDGE",
+    "runtime.mind_route": "MNEME_MIND_ROUTE",
+    "runtime.mind_stream_dir": "MNEME_MIND_STREAM_DIR",
+    "novelty.min_dist": "MNEME_NOVELTY_MIN_DIST",
+    "overcome.stuck_consecutive_failures": "MNEME_STUCK_CONSECUTIVE_FAILURES",
+    "overcome.stuck_max_tool_rounds": "MNEME_STUCK_MAX_TOOL_ROUNDS",
+    "overcome.tool_round_nudge": "MNEME_TOOL_ROUND_NUDGE",
+    "overcome.redundant_stop": "MNEME_REDUNDANT_STOP",
+    "overcome.structural_bash_nudge": "MNEME_STRUCTURAL_BASH_NUDGE",
+    "overcome.step_back_1": "MNEME_STEP_BACK_1",
+    "overcome.step_back_2": "MNEME_STEP_BACK_2",
+    "overcome.step_back_3": "MNEME_STEP_BACK_3",
+    "logging.path": "MNEME_LOG_PATH",
     # Agent harness (durable runs) — see docs/harness/.
     "harness.enabled": "MNEME_HARNESS",
     "harness.db_path": "MNEME_HARNESS_DB",
@@ -311,6 +353,12 @@ _CONFIG_ENV_MAP = {
     # Run budgets (see mneme/harness/engine.py DEFAULT_BUDGET). max_turns is the
     # free-form goal-session turn cap (the one that was stopping long agent runs
     # at 20 turns with "budget exceeded").
+    # Agent role/mode — the mission prompt is role-neutral and the mode line is
+    # what makes it a coding agent (act, run the tests) or a conversational one.
+    # "auto" = coding when the harness is enabled (an agent box), else conversational.
+    "agent.mode": "MNEME_AGENT_MODE",
+    "agent.profile": "MNEME_AGENT_PROFILE",
+    "agent.instance_profile": "MNEME_AGENT_INSTANCE_PROFILE",
     "harness.max_steps": "MNEME_HARNESS_MAX_STEPS",
     "harness.max_turns": "MNEME_HARNESS_FREE_FORM_MAX_TURNS",
     "harness.max_failures": "MNEME_HARNESS_MAX_FAILURES",
@@ -675,6 +723,9 @@ _SAMPLING_ENV_MAP = {
     "max_tokens": "MNEME_MAX_TOKENS",
     "reasoning_enabled": "MNEME_REASONING_ENABLED",
     "reasoning_effort": "MNEME_REASONING_EFFORT",
+    "reasoning_budget": "MNEME_REASONING_BUDGET",
+    "mandatory_reasoning_budget": "MNEME_MANDATORY_REASONING_BUDGET",
+    "or_max_tokens": "MNEME_OR_MAX_TOKENS",
 }
 
 # Retrieval keys that are safe to change on a live proxy. These were previously
@@ -701,10 +752,38 @@ _TIMEOUT_ENV_MAP = {
     "ollama_chat_timeout": "MNEME_OLLAMA_CHAT_TIMEOUT",
     "first_token_timeout": "MNEME_FIRST_TOKEN_TIMEOUT",
     "stale_chunk_timeout": "MNEME_STALE_CHUNK_TIMEOUT",
+    "non_stream_timeout": "MNEME_NON_STREAM_TIMEOUT",
+    "retry_attempts": "MNEME_RETRY_ATTEMPTS",
+    "retry_backoff_base": "MNEME_RETRY_BACKOFF_BASE",
+    "retry_backoff_cap": "MNEME_RETRY_BACKOFF_CAP",
+}
+_NOVELTY_ENV_MAP = {
+    "min_dist": "MNEME_NOVELTY_MIN_DIST",
+}
+# Agent role/profile keys. These only affect prompt ASSEMBLY, which is recomputed
+# per request, so they are safe to change live — no restart, no stale state.
+_AGENT_ENV_MAP = {
+    "mode": "MNEME_AGENT_MODE",
+    "profile": "MNEME_AGENT_PROFILE",
+    "instance_profile": "MNEME_AGENT_INSTANCE_PROFILE",
+}
+_RUNTIME_HOT_ENV_MAP = {
+    "yolo": "MNEME_YOLO",
+    "debug_dump": "MNEME_DEBUG_DUMP",
+    "ask_reusable": "MNEME_ASK_REUSABLE",
+    "deferred_intent_nudge": "MNEME_DEFERRED_INTENT_NUDGE",
+    "mind_route": "MNEME_MIND_ROUTE",
+    "mind_stream_dir": "MNEME_MIND_STREAM_DIR",
+    "credit_floor": "MNEME_CREDIT_FLOOR",
+    "brownout_ram_pct": "MNEME_BROWNOUT_RAM_PCT",
 }
 # Env vars the user exported BEFORE the config file loaded stay pinned: hot-reload
 # will never override them (preserves the documented env > file precedence).
-_USER_PINNED_ENV = {env for env in _SAMPLING_ENV_MAP.values() if env in os.environ}
+_USER_PINNED_ENV = {
+    env for m in (_SAMPLING_ENV_MAP, _RETRIEVAL_ENV_MAP, _TIMEOUT_ENV_MAP, _NOVELTY_ENV_MAP,
+                  _RUNTIME_HOT_ENV_MAP, _AGENT_ENV_MAP)
+    for env in m.values() if env in os.environ
+}
 # Storage feature-gates (memory_only / memory_enabled) join the live-reload path:
 # hot-reload re-reads them from the config unless the user exported them manually
 # before startup (preserves the documented env > file precedence).
@@ -725,7 +804,36 @@ def _apply_thinking_log():
 
 
 load_config()
+# Agent profile -> harness default. A profile supplies DEFAULTS ONLY: if the user
+# set harness.enabled in mneme.yaml (or exported MNEME_HARNESS) that value is
+# already in os.environ and wins. This is the provisioning-time half of profiles —
+# resolved once at boot, never swapped mid-session (the fixed prompt is a cacheable
+# prefix; swapping it re-pays the prefill and makes behaviour changes unattributable).
+# (AGENT_PROFILES / _agent_profile are defined further down with the prompt
+# assembly; this runs at import time, so the table is inlined here rather than
+# called — a forward reference at module scope is a NameError, not a lazy lookup.)
+_PROFILE_HARNESS_DEFAULT = {"coding": True, "research": False,
+                            "conversational": False, "story": False, "ops": True}
+if os.environ.get("MNEME_HARNESS") is None:
+    _boot_profile = (os.environ.get("MNEME_AGENT_PROFILE") or "").strip().lower()
+    if _boot_profile in _PROFILE_HARNESS_DEFAULT:
+        os.environ["MNEME_HARNESS"] = "1" if _PROFILE_HARNESS_DEFAULT[_boot_profile] else "0"
 mntools.reload_config()  # tools.py is imported before load_config(); refresh its env-derived knobs
+# Bind the live config-introspection tools (list_config_keys / describe_setting).
+# These answer "is this already a setting?" from the RUNNING process, so an agent
+# checks the config surface instead of coding a feature that already exists as a
+# key. Bound after load_config() so the pinned-env set reflects the real startup
+# environment (env vars exported before the file loaded are pinned against
+# hot-reload, and the tool reports that).
+_config_tool.bind(
+    _CONFIG_ENV_MAP,
+    {"sampling": _SAMPLING_ENV_MAP, "retrieval": _RETRIEVAL_ENV_MAP,
+     "timeouts": _TIMEOUT_ENV_MAP, "novelty": _NOVELTY_ENV_MAP,
+     "runtime": _RUNTIME_HOT_ENV_MAP, "storage": _STORAGE_ENV_MAP,
+     "agent": _AGENT_ENV_MAP},
+    _USER_PINNED_ENV | _USER_PINNED_STORAGE_ENV,
+    CONFIG_PATH, REPO_ROOT,
+)
 # overcome.py read BUILD_MAX_ITERATIONS at import (module top, before load_config
 # set MNEME_BUILD_MAX_ITERATIONS from caps.build_max_iterations) — re-read it so
 # the config value actually takes effect instead of the stale default of 3.
@@ -1129,6 +1237,7 @@ def _fetch_balances():
     return out
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _fetch_credit_balance():
     """Backward-compat: OpenRouter credit balance (USD) or None."""
     for b in _fetch_balances():
@@ -1190,6 +1299,7 @@ def _memory_pressure():
     return _LAST_RAM_PCT["v"] is not None and _LAST_RAM_PCT["v"] >= BROWNOUT_RAM_PCT
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _brownout_status():
     active = _memory_pressure()
     return {"ram_pct": _LAST_RAM_PCT["v"], "threshold": BROWNOUT_RAM_PCT,
@@ -1375,7 +1485,13 @@ def _reload_sampling_if_changed():
     # the file did nothing until a restart (the "I changed inject_min_similarity
     # and nothing happened" trap). Refresh the env vars, then re-read the module
     # constants from them below so the next request uses the new values.
-    for _section, _map in (("retrieval", _RETRIEVAL_ENV_MAP), ("timeouts", _TIMEOUT_ENV_MAP)):
+    for _section, _map in (
+        ("retrieval", _RETRIEVAL_ENV_MAP),
+        ("timeouts", _TIMEOUT_ENV_MAP),
+        ("novelty", _NOVELTY_ENV_MAP),
+        ("runtime", _RUNTIME_HOT_ENV_MAP),
+        ("agent", _AGENT_ENV_MAP),
+    ):
         _block = data.get(_section) or {}
         for cfg_key, env in _map.items():
             if env in _USER_PINNED_ENV:
@@ -2049,6 +2165,9 @@ def _refresh_runtime_constants():
     global MAX_PER_TOPIC, KEYWORD_FALLBACK, YOLO
     global AGE_DECAY_DAYS, MAX_SIBLINGS
     global MAX_HISTORY_MESSAGES, CHAT_TIMEOUT, OLLAMA_CHAT_TIMEOUT, FIRST_TOKEN_TIMEOUT, STALE_CHUNK_TIMEOUT
+    global NON_STREAM_TIMEOUT, RETRY_ATTEMPTS, RETRY_BACKOFF_BASE, RETRY_BACKOFF_CAP
+    global OR_REASONING_BUDGET, _MANDATORY_REASONING_MIN_BUDGET, OR_DEFAULT_MAX_TOKENS
+    global NOVELTY_MIN_DIST, ASK_REUSABLE, _DEFERRED_INTENT_NUDGE, CREDIT_FLOOR, BROWNOUT_RAM_PCT
     INJECT_MIN_SIMILARITY = float(os.environ.get("MNEME_INJECT_MIN_SIMILARITY", "0.45"))
     STRATEGY_MIN_SIMILARITY = float(os.environ.get("MNEME_STRATEGY_MIN_SIMILARITY", "0.40"))
     MAX_INJECTED_TOKENS = int(os.environ.get("MNEME_MAX_INJECTED_TOKENS", "6000"))
@@ -2075,8 +2194,20 @@ def _refresh_runtime_constants():
         OLLAMA_CHAT_TIMEOUT = int(os.environ.get("MNEME_OLLAMA_CHAT_TIMEOUT", "300"))
         FIRST_TOKEN_TIMEOUT = int(os.environ.get("MNEME_FIRST_TOKEN_TIMEOUT", "45"))
         STALE_CHUNK_TIMEOUT = int(os.environ.get("MNEME_STALE_CHUNK_TIMEOUT", "20"))
+        NON_STREAM_TIMEOUT = int(os.environ.get("MNEME_NON_STREAM_TIMEOUT", "60"))
+        RETRY_ATTEMPTS = int(os.environ.get("MNEME_RETRY_ATTEMPTS", "3"))
+        RETRY_BACKOFF_BASE = float(os.environ.get("MNEME_RETRY_BACKOFF_BASE", "2.0"))
+        RETRY_BACKOFF_CAP = float(os.environ.get("MNEME_RETRY_BACKOFF_CAP", "30.0"))
+        OR_DEFAULT_MAX_TOKENS = int(os.environ.get("MNEME_OR_MAX_TOKENS", "32000"))
+        _MANDATORY_REASONING_MIN_BUDGET = int(os.environ.get("MNEME_MANDATORY_REASONING_BUDGET", "2000"))
+        NOVELTY_MIN_DIST = float(os.environ.get("MNEME_NOVELTY_MIN_DIST", "0.35"))
+        CREDIT_FLOOR = float(os.environ.get("MNEME_CREDIT_FLOOR", "5.0"))
+        BROWNOUT_RAM_PCT = float(os.environ.get("MNEME_BROWNOUT_RAM_PCT", "80.0"))
     except (TypeError, ValueError):
         pass
+    OR_REASONING_BUDGET = os.environ.get("MNEME_REASONING_BUDGET", "auto")
+    ASK_REUSABLE = os.environ.get("MNEME_ASK_REUSABLE", "1") not in ("0", "false", "False", "no")
+    _DEFERRED_INTENT_NUDGE = os.environ.get("MNEME_DEFERRED_INTENT_NUDGE", "1") == "1"
 
 # Keyword fallback: when FAISS returns fewer than top_k hits, pad the result list
 # with SQLite LIKE-substring matches. OFF by default — substring hits carry no
@@ -2753,6 +2884,7 @@ def _checkpoint_and_close():
         pass
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _shutdown_signal(signum=None, frame=None):
     _checkpoint_and_close()
     sys.exit(0)
@@ -2834,6 +2966,7 @@ _SCHEMA_MIGRATIONS = [
 ]
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _schema_groups():
     """Return {version: [statements]} for every schema group, plus the additive
     ensure_schema groups. Used by _migrate_schema to VERIFY each step landed."""
@@ -2906,6 +3039,7 @@ def _migrate_schema():
             raise
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def grade_priority(chunk_id: str) -> int:
     row = db.execute("SELECT grade FROM chunks WHERE chunk_id=?", (chunk_id,)).fetchone()
     return GRADE_PRIORITY.get(row[0], GRADE_PRIORITY[DEFAULT_GRADE]) if row else 1
@@ -3369,6 +3503,7 @@ def _keyword_search(query: str, top_k: int, exclude_ids: set = None, by_match: b
     cap = max(top_k * 4, 100)  # generous cap — the model's read_chunk narrows
     return [(0.0, cid) for cid in ranked[:cap]]
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _query_snippet(content: str, query: str, radius: int = 160) -> str:
     """Query-biased snippet: return the window around the first query-term match
     in `content`, so the matched context (not the chunk head) is what the model
@@ -3431,6 +3566,107 @@ def _load_mission() -> str:
 MISSION = _load_mission()
 
 
+# ── Agent profiles (provisioning-time presets) ───────────────────────────────
+# A profile is a NAMED PRESET resolved once when the instance is created, not a
+# runtime swap. That distinction is deliberate: the fixed system prompt is a
+# cacheable prefix, so changing it mid-session re-pays the whole prefill and
+# makes "why did it behave differently at turn 40" unanswerable. Profiles are
+# therefore a setup-time convenience (mneme_setup.py --profile research) that
+# pre-selects agent.mode + tool/network posture; they cost nothing at runtime.
+#
+# A profile supplies DEFAULTS ONLY. An explicit agent.mode / harness.enabled /
+# tools setting in mneme.yaml always wins, so a profile can never silently
+# override a deliberate choice.
+AGENT_PROFILES = {
+    # coding — an agent box that builds and verifies things (the default posture).
+    "coding": {"mode": "coding", "harness": True, "network": True,
+               "note": "builds and verifies; harness on, network tools on"},
+    # research — read, fetch, cite. No harness runs; the deliverable is a report.
+    "research": {"mode": "conversational", "harness": False, "network": True,
+                 "note": "reads and cites; harness off, network tools on"},
+    # conversational — a chat instance. No harness, no coding discipline.
+    "conversational": {"mode": "conversational", "harness": False, "network": True,
+                       "note": "chat; harness off, no coding priming"},
+    # story — long-form writing. No harness, no network, no citation reflex.
+    "story": {"mode": "conversational", "harness": False, "network": False,
+              "note": "long-form writing; harness off, network off"},
+    # ops — run and inspect things, no code authoring.
+    "ops": {"mode": "coding", "harness": True, "network": True,
+            "note": "operates and inspects; harness on"},
+}
+
+
+def _agent_profile() -> str:
+    """The active profile name (agent.profile), or '' when unset."""
+    return (os.environ.get("MNEME_AGENT_PROFILE") or "").strip().lower()
+
+
+def _profile_default(key: str, fallback):
+    """A profile-supplied default, or `fallback` when no profile is set.
+
+    Profiles supply DEFAULTS ONLY — every call site checks whether the user set
+    the setting explicitly first, so an explicit config value always wins."""
+    prof = AGENT_PROFILES.get(_agent_profile())
+    if not prof:
+        return fallback
+    return prof.get(key, fallback)
+
+
+def _agent_mode() -> str:
+    """Resolve the agent role: 'coding' or 'conversational'.
+
+    agent.mode = coding | conversational | auto. 'auto' (the default) defers to
+    the active profile if one is set, then picks coding when the harness is
+    enabled — an agent box that builds things — and conversational otherwise, so
+    a plain chat instance is never primed to "run the build and the tests"."""
+    mode = (os.environ.get("MNEME_AGENT_MODE") or "auto").strip().lower()
+    if mode in ("coding", "conversational"):
+        return mode
+    prof_mode = _profile_default("mode", None)
+    if prof_mode:
+        return prof_mode
+    return "coding" if os.environ.get("MNEME_HARNESS", "1") == "1" else "conversational"
+
+
+def _agent_mode_instruction() -> str:
+    """Name of the mode prompt to inject. Kept as a literal map rather than
+    f-string concatenation so the prompt-sync check can see both names are wired."""
+    return "agent_mode_coding" if _agent_mode() == "coding" else "agent_mode_conversational"
+
+
+def _instance_profile() -> str:
+    """One-line orientation: what THIS instance is configured to do.
+
+    An agent dropped into an instance with harness.enabled false will otherwise
+    try start_run and fail; with memory_only true it will look for learning mode
+    that isn't there. Cheap (one line) and answers "what am I running inside?"
+    before the agent has to probe for it. agent.instance_profile=false hides it."""
+    if (os.environ.get("MNEME_AGENT_INSTANCE_PROFILE") or "1") != "1":
+        return ""
+    try:
+        bits = []
+        _prof = _agent_profile()
+        if _prof:
+            bits.append("profile=" + _prof)
+        bits.append("mode=" + _agent_mode())
+        bits.append("memory=" + ("off" if not MEMORY_ENABLED else
+                                 ("save-only (no injection)" if not INJECT_ENABLED else
+                                  ("memory-only (no learning)" if MEMORY_ONLY else "full"))))
+        harness_on = os.environ.get("MNEME_HARNESS", "1") == "1"
+        bits.append("harness=" + ("on" if harness_on else "off"))
+        if harness_on:
+            bits.append("scheduler=" + ("on" if os.environ.get("MNEME_HARNESS_SCHEDULER", "1") == "1" else "off"))
+            bits.append("max_turns=" + str(os.environ.get("MNEME_HARNESS_FREE_FORM_MAX_TURNS", "20")))
+        bits.append("skills=" + ("on" if SKILLS is not None else "off"))
+        bits.append("tools=" + ("local-only" if LOCAL_ONLY else "network"))
+        if os.environ.get("MNEME_YOLO", "0") == "1":
+            bits.append("yolo=on")
+        return "=== INSTANCE PROFILE ===\n" + " · ".join(bits) + "\n"
+    except Exception as e:
+        _log_error("_instance_profile", e)
+        return ""
+
+
 def _system_prompt_block() -> str:
     """The FIXED Mneme instruction block (system prompt + mission). Goes in the
     system message at the HEAD so it is a stable, cacheable prefix across turns.
@@ -3449,6 +3685,40 @@ def _system_prompt_block() -> str:
     block = "=== MNEME INSTRUCTIONS ===\n"
     if MISSION:
         block += MISSION + "\n\n"
+    # Agent mode line: the mission is role-neutral, this is the only coding-specific
+    # text. Without it every chat user got a coding agent.
+    _mode = _load_instruction(_agent_mode_instruction())
+    if _mode:
+        block += _mode + "\n\n"
+    # Instance profile: one line saying what THIS instance can actually do
+    # (mode, memory mode, harness on/off, scheduler, skills, network). Orientiation
+    # before the agent probes for capabilities it may not have.
+    _profile = _instance_profile()
+    if _profile:
+        block += _profile + "\n"
+    # Capability index sits between the mission and the memory manual: it is
+    # task-shaping ("check the config before coding"), not memory mechanics, so it
+    # belongs with the mission rather than buried in the manual below.
+    _cap_index = _load_instruction("capability_index")
+    if _cap_index:
+        block += _cap_index + "\n\n"
+    # Agent profile (agent.profile) — a provisioning-time preset. Stated in the
+    # prompt so the agent knows the posture it was provisioned with, and so a
+    # profile that turned the harness off is visible rather than inferred.
+    _prof = _agent_profile()
+    if _prof:
+        _pnote = (AGENT_PROFILES.get(_prof) or {}).get("note", "")
+        block += ("=== AGENT PROFILE ===\n"
+                  f"profile={_prof}" + (f" — {_pnote}" if _pnote else "") + "\n"
+                  "This is a provisioning-time preset (resolved at startup), not a runtime switch. "
+                  "It supplies defaults only; an explicit setting in the config always wins.\n\n")
+    # Precedence is by position, and it was implicit. Say it, so a conflict between
+    # the mission and a later block (e.g. a harness turn budget) resolves by design
+    # instead of by guesswork.
+    block += ("=== PRECEDENCE ===\n"
+              "Blocks appear in order of authority: a later block overrides an earlier one "
+              "where they conflict. The memory manual below governs how you report and cite; "
+              "the mission above governs what you do.\n\n")
     block += prompt
     return block + "\n\n"
 
@@ -3469,6 +3739,7 @@ def _relative_age(iso: str) -> str:
         return ""
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _age_words(s: float) -> str:
     """Verbose, human-shaped elapsed time. Granularity decays with age —
     seconds when fresh, minutes/hours same-day, days then weeks then months —
@@ -3509,6 +3780,7 @@ def _age_words(s: float) -> str:
     return f"{int(round(y))} years ago"
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _elapsed_secs(iso: str) -> float:
     """Elapsed seconds since an ISO timestamp; -1 if missing/unparseable."""
     try:
@@ -3551,6 +3823,7 @@ def _last_user_activity() -> str:
     return ""
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _time_header() -> str:
     """TIME line: calendar date, UTC time, user's local time (timezone
     preference, host-tz fallback), and human-time since their last message.
@@ -3574,6 +3847,7 @@ def _time_header() -> str:
 
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _missed_reminders() -> str:
     """Catch-up-on-login for deferred-topic reminders. The scheduler fires a
     reminder's run whether or not the user is around, and a one-shot then
@@ -5489,6 +5763,7 @@ def _llm_topic_label(text: str) -> str:
     return _generate_topic_label(text)
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _llm_topic_labels_batch(texts: List[str], max_workers: int = 6) -> List[str]:
     """Concurrent batch labeling via qwen2.5:1.5b. Falls back per-item on error."""
     results: List[Optional[str]] = [None] * len(texts)
@@ -5707,6 +5982,7 @@ def route_query(query: str, top_k: int = 3, with_scores: bool = False, q_vec=Non
     scored_combined.sort(reverse=True)
     return [cid for _, cid in scored_combined[:top_k]]
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def get_siblings(chunk_id: str) -> List[str]:
     row = db.execute("SELECT topic_label FROM chunks WHERE chunk_id=?", (chunk_id,)).fetchone()
     if not row:
@@ -6881,6 +7157,7 @@ def _archive_single_chunk(msgs: list, user_text: str, topic_label: str, source: 
     return segments
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def compress_tool_output(tool_output: str, tool_name: str = "tool") -> str:
     """Use the model to extract key information from a large tool output.
     
@@ -6928,6 +7205,7 @@ def compress_tool_output(tool_output: str, tool_name: str = "tool") -> str:
         return tool_output
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def classify_tool_output(tool_output: str, tool_name: str = "tool") -> str:
     """Classify a tool output as TEXT, STRUCTURED, or SHORT.
 
@@ -7124,6 +7402,7 @@ def _advance_chunk(messages: list) -> list:
     return messages  # CHUNKING DISABLED
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _needs_chunk_loop(response_content: str) -> bool:
     """Check if model response is ONLY a chunk-advance signal.
     
@@ -7136,6 +7415,7 @@ def _needs_chunk_loop(response_content: str) -> bool:
     return text in ("continue", "next", "more", "next chunk", "continue reading", "[chunk loaded]")
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _model_loop_read_all(messages: list, tools: list = None) -> dict:
     return query_model(messages, tools=tools)  # CHUNKING DISABLED
 
@@ -7566,11 +7846,6 @@ def _pairwise_judge(baseline: str, candidate: str, problem: str) -> dict:
     except Exception as e:
         print(f"  [THINK][JUDGE-ERR] {type(e).__name__}: {e}", flush=True)
         return {"different": False, "valid": False, "reason": f"judge failed: {type(e).__name__}"}
-
-def _cosine(a: np.ndarray, b: np.ndarray) -> float:
-    a = a / (np.linalg.norm(a) + 1e-8)
-    b = b / (np.linalg.norm(b) + 1e-8)
-    return float(np.dot(a, b))
 
 def _decompose_problem(problem: str) -> list:
     """Break a problem into its key decision points and the conventional choice at
@@ -9723,11 +9998,24 @@ def _decision_prob(state, name, question, timeout=10):
     return (None, None)
 
 
-def _jev_noul_verdict(state: dict, name: str, question: dict, timeout: int = 10):
+def _jev_noul_verdict(state: dict, name: str, question: dict, timeout: int = 10,
+                      instruction: str = ""):
     """Ask the configured decision engine (jev classifier or llm judge) for a noul
     verdict and turn the calibrated probability into a (bool, why) verdict. Rejects
     only when the judge is CONFIDENT no (below REJECT_AT); borderline answers are
-    accepted (fail-open). On engine failure, falls back per decision.fallback."""
+    accepted (fail-open). On engine failure, falls back per decision.fallback.
+
+    `instruction` names the editable judge prompt (harness_judge /
+    harness_plan_judge / harness_step_judge). The Jev classifier path sends only
+    the structured question, so the prompt is carried on the QUESTION dict where
+    the LLM judge path reads it — that way an operator editing the prompt on the
+    /instructions page actually changes the judge's wording instead of editing a
+    file nothing reads."""
+    if instruction:
+        _tmpl = _load_instruction(instruction)
+        if _tmpl:
+            question = dict(question)
+            question["instructions"] = _tmpl
     label, p = _decision_prob(state, name, question, timeout)
     if label is None:
         return True, "decision unavailable — accepting (fail-open)"
@@ -9750,7 +10038,7 @@ def _harness_judge(criteria: str, output: str, evidence: str = "", failed: str =
     q = noul("Does the evidence show the work satisfies the expected outcome?",
              "The tool trace or output demonstrates the expected outcome was produced and verified.",
              "The expected outcome is missing, incomplete, or contradicted by the evidence.")
-    return _jev_noul_verdict(state, "satisfies_outcome", q)
+    return _jev_noul_verdict(state, "satisfies_outcome", q, instruction="harness_judge")
 
 
 def _harness_plan_judge(goal: str, plan_text: str):
@@ -9760,7 +10048,7 @@ def _harness_plan_judge(goal: str, plan_text: str):
     q = noul("Will this plan achieve the stated goal?",
              "The plan covers every part of the goal in a coherent order and ends with verification.",
              "The plan misses required parts, is incoherent, or cannot produce the goal.")
-    return _jev_noul_verdict(state, "plan_ok", q)
+    return _jev_noul_verdict(state, "plan_ok", q, instruction="harness_plan_judge")
 
 
 def _harness_step_judge(criteria: str, output: str, evidence: str = "", failed: str = ""):
@@ -9774,7 +10062,7 @@ def _harness_step_judge(criteria: str, output: str, evidence: str = "", failed: 
     q = noul("Is this step DONE as planned?",
              "The tool trace shows the step's required work was performed and verified.",
              "The required work is missing, incomplete, or errored.")
-    return _jev_noul_verdict(state, "step_done", q)
+    return _jev_noul_verdict(state, "step_done", q, instruction="harness_step_judge")
 
 
 def _harness_goal_aligned(state: dict):
@@ -10018,6 +10306,7 @@ def _allowed_roots() -> list:
     return roots
 
 
+# NOTE(audit): currently unreferenced in repo — kept in case of broken wiring; verify before removing.
 def _blocked_msg(action: str, path: str) -> str:
     """Blocked-path error that names the allowed roots and suggests a concrete
     alternative inside the first allowed root."""
