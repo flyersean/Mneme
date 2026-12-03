@@ -2046,6 +2046,10 @@ function renderStatus(d) {
   const chatDot = document.getElementById("chat-dot");
   if (d.chat) {
     setDot(chatDot, d.chat.ok);
+    if (d.chat.model && d.chat.model !== currentModelId) {
+      currentModelId = d.chat.model;
+      modelLabel.textContent = currentModelId;
+    }
     const parts = [d.chat.provider, d.chat.model].filter(Boolean).join(" · ");
     const state = d.chat.ok === false ? "PROBLEM — " : (d.chat.ok === true ? "connected — " : "unknown — ");
     chatDot.title = state + parts + (d.chat.error ? "\n" + d.chat.error : "");

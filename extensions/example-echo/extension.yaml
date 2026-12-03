@@ -1,0 +1,18 @@
+# example-echo — the minimal Mneme extension manifest.
+#
+# Copy this directory as the starting point for a new extension.
+# See docs/EXTENSION_API.md for the full contract.
+
+name: example-echo
+description: "Minimal reference extension — sends a prompt through the proxy and shows the reply"
+
+command: ["python3", "server.py"]
+args: ["--proxy-url", "{url}"]
+
+config:
+  - key: EXAMPLE_ECHO_PORT
+    label: "Extension UI port"
+    type: number
+    required: true
+    default: 9091
+    description: "Where this extension serves its own page"
