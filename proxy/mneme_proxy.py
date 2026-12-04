@@ -282,6 +282,7 @@ _CONFIG_ENV_MAP = {
     "retrieval.max_chunk_size": "MNEME_MAX_CHUNK_SIZE",
     "retrieval.page_max_chunk_size": "MNEME_PAGE_MAX_CHUNK_SIZE",
     "caps.max_history_messages": "MNEME_MAX_HISTORY_MESSAGES",
+    "caps.chat_ui_max_messages": "MNEME_CHAT_UI_MAX_MESSAGES",
     "caps.db_msg_cap": "MNEME_DB_MSG_CAP",
     "caps.compress_threshold": "MNEME_COMPRESS_THRESHOLD",
     "caps.compress_max_tok": "MNEME_COMPRESS_MAX_TOK",
@@ -2099,6 +2100,7 @@ def _settings_snapshot() -> Dict:
 
 # ─── Multi-pass compression config ───
 MAX_HISTORY_MESSAGES = int(os.environ.get("MNEME_MAX_HISTORY_MESSAGES", "32"))  # trim conversation to keep predict budget free
+CHAT_UI_MAX_MESSAGES = int(os.environ.get("MNEME_CHAT_UI_MAX_MESSAGES", "0"))  # max messages kept in /chat DOM (0 = unlimited)
 CHUNK_SIZE   = int(os.environ.get("MNEME_CHUNK_SIZE", "3000"))  # chars per chunk (was defined twice: 2000 then 3000 — collapsed)
 DB_MSG_CAP   = int(os.environ.get("MNEME_DB_MSG_CAP", "8000"))  # chars per message stored in SQLite (full content)
 COMPRESS_THRESHOLD = int(os.environ.get("MNEME_COMPRESS_THRESHOLD", "500"))  # chars — tool results larger than this get staged
@@ -2164,7 +2166,7 @@ def _refresh_runtime_constants():
     global TOPIC_SWITCH_SIM, TOPIC_SWITCH_GRACE, NOVEL_INJECT_FLOOR
     global MAX_PER_TOPIC, KEYWORD_FALLBACK, YOLO
     global AGE_DECAY_DAYS, MAX_SIBLINGS
-    global MAX_HISTORY_MESSAGES, CHAT_TIMEOUT, OLLAMA_CHAT_TIMEOUT, FIRST_TOKEN_TIMEOUT, STALE_CHUNK_TIMEOUT
+    global MAX_HISTORY_MESSAGES, CHAT_UI_MAX_MESSAGES, CHAT_TIMEOUT, OLLAMA_CHAT_TIMEOUT, FIRST_TOKEN_TIMEOUT, STALE_CHUNK_TIMEOUT
     global NON_STREAM_TIMEOUT, RETRY_ATTEMPTS, RETRY_BACKOFF_BASE, RETRY_BACKOFF_CAP
     global OR_REASONING_BUDGET, _MANDATORY_REASONING_MIN_BUDGET, OR_DEFAULT_MAX_TOKENS
     global NOVELTY_MIN_DIST, ASK_REUSABLE, _DEFERRED_INTENT_NUDGE, CREDIT_FLOOR, BROWNOUT_RAM_PCT
@@ -2189,6 +2191,10 @@ def _refresh_runtime_constants():
         MAX_HISTORY_MESSAGES = int(os.environ.get("MNEME_MAX_HISTORY_MESSAGES", "32"))
     except (TypeError, ValueError):
         MAX_HISTORY_MESSAGES = 32
+    try:
+        CHAT_UI_MAX_MESSAGES = max(0, int(os.environ.get("MNEME_CHAT_UI_MAX_MESSAGES", "0")))
+    except (TypeError, ValueError):
+        CHAT_UI_MAX_MESSAGES = 0
     try:
         CHAT_TIMEOUT = int(os.environ.get("MNEME_CHAT_TIMEOUT", "300"))
         OLLAMA_CHAT_TIMEOUT = int(os.environ.get("MNEME_OLLAMA_CHAT_TIMEOUT", "300"))
@@ -12452,6 +12458,7 @@ if FLASK_OK:
             "embed": _h["embed"],
             "chat": _h["chat"],
             "label": _h["label"],
+            "chat_ui_max_messages": CHAT_UI_MAX_MESSAGES,
         })
 
     @app.route("/status", methods=["GET"])
@@ -12466,6 +12473,7 @@ if FLASK_OK:
                       "model": MODEL, **_p("chat")},
             "embed": {"model": EMBED_MODEL, **_p("embed")},
             "label": {"model": _label_model(), **_p("label")},
+            "chat_ui_max_messages": CHAT_UI_MAX_MESSAGES,
         })
 
     # ── Save: force-flush the staging buffer ──

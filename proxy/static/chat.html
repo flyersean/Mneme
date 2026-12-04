@@ -781,6 +781,7 @@ function fmtTime(ms) {
 
 function appendMessage(role, content, reasoning) {
   const row = el("div", "row " + role);
+  row.dataset.msg = "1";
   const bubble = el("div", "bubble");
   bubble.innerHTML = renderMarkdown(content);
   row.appendChild(bubble);
@@ -797,6 +798,7 @@ function appendMessage(role, content, reasoning) {
     rrow.appendChild(wrap);
     thread.appendChild(rrow);
   }
+  pruneThreadDom();
   scrollDown();
 }
 
@@ -1114,6 +1116,7 @@ async function send() {
 
   // assistant row filled live as tokens stream in
   const row = el("div", "row assistant");
+  row.dataset.msg = "1";
   const bubble = el("div", "bubble");
   // animated "typing" dots while waiting for the first token
   const dots = el("div", "thinking");
@@ -1694,6 +1697,26 @@ async function newConversation() {
   refreshConvsList();
 }
 
+let chatUiMaxMessages = 0;
+
+function pruneThreadDom() {
+  if (!chatUiMaxMessages || chatUiMaxMessages <= 0) return;
+  const msgs = thread.querySelectorAll(':scope > [data-msg="1"]');
+  const excess = msgs.length - chatUiMaxMessages;
+  if (excess <= 0) return;
+  const cutoff = msgs[excess];
+  while (thread.firstChild && thread.firstChild !== cutoff) {
+    thread.removeChild(thread.firstChild);
+  }
+  let note = thread.querySelector(":scope > .trim-note");
+  if (!note) {
+    note = el("div", "trim-note");
+    note.style.cssText = "text-align:center;font-size:12px;opacity:0.6;padding:6px 0;";
+    thread.insertBefore(note, thread.firstChild);
+  }
+  note.textContent = "Showing last " + chatUiMaxMessages + " messages (older turns stay in memory)";
+}
+
 function renderMessage(m) {
   if (m.role === "user") appendMessage("user", m.content || "");
   else appendMessage("assistant", m.content || "", m.reasoning || "");
@@ -1707,7 +1730,15 @@ async function loadConversation(id) {
     convId = d.conversation.id;
     history = d.conversation.messages || [];
     thread.innerHTML = "";
-    for (const m of history) renderMessage(m);
+    const toRender = (chatUiMaxMessages > 0 && history.length > chatUiMaxMessages)
+      ? history.slice(-chatUiMaxMessages) : history;
+    for (const m of toRender) renderMessage(m);
+    if (chatUiMaxMessages > 0 && history.length > chatUiMaxMessages) {
+      const note = el("div", "trim-note");
+      note.style.cssText = "text-align:center;font-size:12px;opacity:0.6;padding:6px 0;";
+      note.textContent = "Showing last " + chatUiMaxMessages + " of " + history.length + " messages (older turns stay in memory)";
+      thread.insertBefore(note, thread.firstChild);
+    }
     scrollDown();
   } catch (e) {}
 }
@@ -2043,6 +2074,10 @@ function setDot(el, ok) {
 
 function renderStatus(d) {
   if (!d) return;
+  if (typeof d.chat_ui_max_messages === "number" && d.chat_ui_max_messages !== chatUiMaxMessages) {
+    chatUiMaxMessages = d.chat_ui_max_messages;
+    pruneThreadDom();
+  }
   const chatDot = document.getElementById("chat-dot");
   if (d.chat) {
     setDot(chatDot, d.chat.ok);
@@ -2090,6 +2125,7 @@ async function boot() {
     const h = await r.json();
     currentModelId = h.backend || h.model || "";
     modelLabel.textContent = currentModelId || MODEL;
+    if (typeof h.chat_ui_max_messages === "number") chatUiMaxMessages = h.chat_ui_max_messages;
   } catch (e) {
     modelLabel.textContent = MODEL;
   }

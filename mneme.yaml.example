@@ -242,6 +242,7 @@ retrieval:
 # Character/truncation limits. Rarely tuned.
 caps:
   max_history_messages: 32   # how many recent messages are sent to the model
+  chat_ui_max_messages: 0    # max messages rendered in /chat DOM to cap browser RAM (0 = unlimited; hot-reloads)
   db_msg_cap: 8000           # chars per message stored in SQLite
   compress_threshold: 500    # tool results longer than this (chars) get staged/compressed
   compress_max_tok: 2048     # max tokens for the compression summarizer
