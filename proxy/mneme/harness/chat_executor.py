@@ -61,13 +61,22 @@ def capability_text(engine, run: dict, query: str, brief: bool = False):
 
 
 def _artifacts_note(ws) -> str:
-    return ""
+    if ws is None:
+        return ""
+    return (
+        f"\nMaster project folder: {ws.path}\n"
+        f"  - workspace/  (cwd for bash, relative write/edit_file): {ws.dir('workspace')}\n"
+        f"  - _shared/    (stable references, specs, templates): {ws.dir('_shared')}\n"
+        f"  - stages/     (numbered task folders with CONTEXT.md, output/, check.md): {ws.dir('stages')}\n"
+        f"  - artifacts/  (final deliverables): {ws.dir('artifacts')}"
+    )
 
 
 def _workspace_dir(ws) -> str:
-    # Runs work in the SAME scope as the chat tools (the tools directory) — no
-    # separate per-run sandbox. Relative write paths land in TOOLS_DIR; absolute
-    # paths must be inside TOOLS_DIR or MODEL_SCOPE.
+    # Each run is self-contained inside its master project folder (<runs_root>/<run_id>/workspace).
+    # Falls back to TOOLS_DIR only when no per-run workspace is configured.
+    if ws is not None:
+        return ws.ensure().dir("workspace")
     try:
         from mneme.tools import TOOLS_DIR
         return TOOLS_DIR
@@ -118,9 +127,19 @@ def build_task_messages(ctx: StepContext, _load_instruction: Optional[Callable] 
                 for c in checks]
         verify_note = ("The harness will verify this task afterwards with: "
                        + "; ".join(what)[:400] + "\n")
+    stage_note = ""
+    if ctx.workspace is not None:
+        sdir = ctx.workspace.stage_dir(ctx.task.get("seq", 0), ctx.task.get("title") or "task")
+        stage_note = (
+            f"\nStage contract: {sdir}/CONTEXT.md\n"
+            f"Stage output dir: {sdir}/output\n"
+            f"Keep all files for this project inside {ctx.workspace.path} "
+            f"(working code in workspace/, stage deliverables in {sdir}/output, shared refs in _shared/)."
+        )
     system = _load_instruction("harness_task_context", vars={
         "goal": ctx.run["goal"], "task_position": position, "task_title": ctx.task["title"],
-        "workspace": _workspace_dir(ctx.workspace) + _artifacts_note(ctx.workspace), "verify_note": verify_note,
+        "workspace": _workspace_dir(ctx.workspace) + _artifacts_note(ctx.workspace) + stage_note,
+        "verify_note": verify_note,
         "capabilities": capability_text(ctx.engine, ctx.run, ctx.task.get("instructions") or ctx.task["title"])[0],
         "completed": completed, "retry_note": retry_note,
         "budget": _budget_line(ctx.budget_remaining),
@@ -154,8 +173,14 @@ def make_chat_executor(process_chat: Callable, *, lock: Optional[threading.Lock]
         with lock:
             watcher.start()
             try:
-                r = process_chat(messages, session_id=f"run:{ctx.run['run_id']}", tools=None,
-                                 cancel_event=stop, tool_grant=run_grant(ctx.run)) or {}
+                if ctx.workspace is not None:
+                    from mneme.tools import run_workspace_scope
+                    with run_workspace_scope(ctx.workspace.ensure().dir("workspace"), ctx.workspace.path):
+                        r = process_chat(messages, session_id=f"run:{ctx.run['run_id']}", tools=None,
+                                         cancel_event=stop, tool_grant=run_grant(ctx.run)) or {}
+                else:
+                    r = process_chat(messages, session_id=f"run:{ctx.run['run_id']}", tools=None,
+                                     cancel_event=stop, tool_grant=run_grant(ctx.run)) or {}
             finally:
                 done.set()
         content = (r.get("content") or "").strip()
@@ -376,7 +401,14 @@ def make_chat_freeform_executor(process_chat: Callable, *, lock: Optional[thread
             # "no editing yet" promise is enforced, not just prompt text).
             read_grant = {"read-only", "network"}
             grant = read_grant if grant is None else (read_grant & grant)
+        ws = engine.workspace(run["run_id"])
         with lock:
+            if ws is not None:
+                from mneme.tools import run_workspace_scope
+                with run_workspace_scope(ws.ensure().dir("workspace"), ws.path):
+                    return process_chat(messages, session_id=f"run:{run['run_id']}", tools=None,
+                                        cancel_event=cancel_event or threading.Event(),
+                                        tool_grant=grant) or {}
             return process_chat(messages, session_id=f"run:{run['run_id']}", tools=None,
                                 cancel_event=cancel_event or threading.Event(),
                                 tool_grant=grant) or {}

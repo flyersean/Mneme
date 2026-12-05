@@ -82,15 +82,52 @@ def _within(path, root):
     return p == r or p.startswith(r + os.sep)
 
 
+import contextlib
+import threading
+
+_RUN_SCOPE_LOCAL = threading.local()
+
+
+def _active_workdir():
+    """Working directory for bash / relative write / edit_file.
+    Inside a harness run step, this is the run's isolated workspace/ dir;
+    otherwise it is TOOLS_DIR."""
+    wd = getattr(_RUN_SCOPE_LOCAL, "workdir", None)
+    return wd if wd else TOOLS_DIR
+
+
+def _active_run_root():
+    """Master project root (<runs_root>/<run_id>) for the active harness run, if any."""
+    return getattr(_RUN_SCOPE_LOCAL, "run_root", None)
+
+
+@contextlib.contextmanager
+def run_workspace_scope(workdir: str, run_root: str = None):
+    """Temporarily bind bash/write/edit_file to a harness run's master folder."""
+    prev_wd = getattr(_RUN_SCOPE_LOCAL, "workdir", None)
+    prev_rr = getattr(_RUN_SCOPE_LOCAL, "run_root", None)
+    _RUN_SCOPE_LOCAL.workdir = os.path.realpath(os.path.expanduser(workdir)) if workdir else None
+    _RUN_SCOPE_LOCAL.run_root = os.path.realpath(os.path.expanduser(run_root)) if run_root else _RUN_SCOPE_LOCAL.workdir
+    try:
+        yield
+    finally:
+        _RUN_SCOPE_LOCAL.workdir = prev_wd
+        _RUN_SCOPE_LOCAL.run_root = prev_rr
+
+
 def _writable(path):
-    """True when `path` is inside the model's writable area (tools dir + scopes)."""
+    """True when `path` is inside the model's writable area (tools dir + scopes + active run)."""
+    rr = _active_run_root()
+    if rr and _within(path, rr):
+        return True
     return _within(path, TOOLS_DIR) or any(_within(path, sc) for sc in MODEL_SCOPE)
 
 
 def _writable_roots():
-    """Deduplicated list of writable roots (tools dir + model scopes)."""
+    """Deduplicated list of writable roots (tools dir + model scopes + active run)."""
     roots = []
-    for r in [TOOLS_DIR] + list(MODEL_SCOPE):
+    extra = [_active_run_root()] if _active_run_root() else []
+    for r in [TOOLS_DIR] + list(MODEL_SCOPE) + extra:
         r = os.path.realpath(r)
         if not any(r == x or r.startswith(x + os.sep) for x in roots):
             roots.append(r)
@@ -1078,6 +1115,8 @@ def _exec_bash(command):
     background processes — servers the model starts with `&` — keep writing to a
     place the model can `cat` after this call returns (see ``_bash_log_path``)."""
     try:
+        workdir = _active_workdir()
+        os.makedirs(workdir, exist_ok=True)
         os.makedirs(TOOLS_DIR, exist_ok=True)
         for _sc in MODEL_SCOPE:
             os.makedirs(_sc, exist_ok=True)
@@ -1104,7 +1143,7 @@ def _exec_bash(command):
                 for r in _writable_roots():
                     cmd += ["--bind", r, r]
                 cmd += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-                        "--chdir", TOOLS_DIR, "bash", "-c", command]
+                        "--chdir", workdir, "bash", "-c", command]
             else:
                 cmd = ["bash", "-c", command]
 
@@ -1127,7 +1166,7 @@ def _exec_bash(command):
             # timeout can reap the WHOLE group (bwrap + bash + any `&` background
             # children) instead of orphaning them.
             p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT,
-                                 cwd=TOOLS_DIR, env=env, start_new_session=True)
+                                 cwd=workdir, env=env, start_new_session=True)
             try:
                 p.wait(timeout=BASH_TIMEOUT)
                 code = p.returncode
@@ -1154,17 +1193,18 @@ def _exec_bash(command):
 
 def _exec_write(file_path, content):
     """Write a file on the proxy host, scoped to the model's writable area.
-    Relative paths land in the tools dir; absolute paths are rejected if they
-    fall outside TOOLS_DIR / MODEL_SCOPE / RUNS_ROOT (shared files stay read-only)."""
+    Relative paths land in the active workdir (run workspace/ or tools dir);
+    absolute paths are rejected if they fall outside writable roots."""
     try:
-        os.makedirs(TOOLS_DIR, exist_ok=True)
-        full = file_path if os.path.isabs(file_path) else os.path.join(TOOLS_DIR, file_path)
+        workdir = _active_workdir()
+        os.makedirs(workdir, exist_ok=True)
+        full = file_path if os.path.isabs(file_path) else os.path.join(workdir, file_path)
         if not _writable(full):
             record_blocked_write(full)
             return (f"[write blocked: {full} is outside the model write scope "
                     f"({MODEL_SCOPE}, {TOOLS_DIR}). "
                     f"Write inside that scope instead.]")
-        os.makedirs(os.path.dirname(full) or TOOLS_DIR, exist_ok=True)
+        os.makedirs(os.path.dirname(full) or workdir, exist_ok=True)
         with open(full, "w", encoding="utf-8") as f:
             f.write(content)
         return f"File written: {full} ({len(content)} bytes)"
@@ -1178,8 +1218,9 @@ def _exec_edit_file(file_path, old_string, new_string, expected_replacements=1):
     non-unique anchor can never silently corrupt the file. Writes atomically
     (temp file + os.replace) and returns a short unified diff on success."""
     try:
-        os.makedirs(TOOLS_DIR, exist_ok=True)
-        full = file_path if os.path.isabs(file_path) else os.path.join(TOOLS_DIR, file_path)
+        workdir = _active_workdir()
+        os.makedirs(workdir, exist_ok=True)
+        full = file_path if os.path.isabs(file_path) else os.path.join(workdir, file_path)
         if not _writable(full):
             record_blocked_write(full)
             return (f"[edit_file blocked: {full} is outside the model write scope "

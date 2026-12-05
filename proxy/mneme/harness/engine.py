@@ -627,8 +627,24 @@ class RunEngine:
         if _plan.get("pending_note"):
             _note = _plan["pending_note"]
             self.ledger.update_run(run_id, plan={k: v for k, v in _plan.items() if k != "pending_note"})
+        ws = self.workspace(run_id)
+        if ws is not None:
+            ws.ensure()
+            prev_inputs = [
+                ws.stage_output_dir(t["seq"], t["title"])
+                for t in tasks if t["status"] == "completed"
+            ]
+            ws.write_stage_context(
+                task.get("seq", 0),
+                task.get("title") or "task",
+                goal=run.get("goal") or "",
+                instructions=task.get("instructions") or task.get("title") or "",
+                inputs=prev_inputs,
+                verify=(task.get("meta") or {}).get("verify") or [],
+            )
+            ws.write_project_index(run.get("goal") or "", tasks)
         ctx = StepContext(
-            engine=self, run=run, task=task, step=step, workspace=self.workspace(run_id),
+            engine=self, run=run, task=task, step=step, workspace=ws,
             observations=[{"task_id": t["task_id"], "title": t["title"], "result": t["result"]}
                           for t in tasks if t["status"] == "completed"],
             budget_remaining=self._remaining(run.get("budget") or {}, usage),
@@ -744,19 +760,32 @@ class RunEngine:
     def _verify(self, run_id: str, task: dict, step: dict, output: str, checks: List[dict],
                 tool_calls: Optional[List[dict]] = None):
         ws = self.workspace(run_id)
-        # Verify in the SAME scope the model worked in (the tools directory),
-        # matching chat — no separate per-run sandbox.
-        try:
-            from mneme.tools import TOOLS_DIR
-            base = TOOLS_DIR
-        except Exception:
-            base = ws.ensure().dir("workspace") if ws else None
+        # Verify in the run's isolated master workspace/ directory (matching where
+        # bash/write/edit_file ran via run_workspace_scope); fall back to TOOLS_DIR
+        # only when the engine has no runs_root configured.
+        if ws is not None:
+            base = ws.ensure().dir("workspace")
+        else:
+            try:
+                from mneme.tools import TOOLS_DIR
+                base = TOOLS_DIR
+            except Exception:
+                base = None
         self.ledger.transition(run_id, "verifying", event="verification_started",
                                data={"task_id": task["task_id"], "checks": len(checks)})
         evidence = _verify._tool_evidence(tool_calls or [])
         criteria = (task.get("instructions") or "").strip() or (task.get("title") or "")
         passed, detail = _verify.run_checks(checks, output, base, judge=self.judge,
                                             evidence=evidence, criteria=criteria)
+        if ws is not None:
+            summary = "" if passed else _verify.summarize_failures(detail)
+            ws.write_stage_check(
+                task.get("seq", 0),
+                task.get("title") or "task",
+                passed=passed,
+                summary=summary,
+                details=detail,
+            )
         self.ledger.emit(run_id, "verification_passed" if passed else "verification_failed",
                          {"results": detail}, task_id=task["task_id"], step_id=step["step_id"])
         self.ledger.transition(run_id, "running", event="verification_finished",
