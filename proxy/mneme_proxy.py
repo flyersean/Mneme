@@ -320,6 +320,13 @@ _CONFIG_ENV_MAP = {
     "tools.delete_skill": "MNEME_TOOL_DELETE_SKILL",
     "tools.export_skill": "MNEME_TOOL_EXPORT_SKILL",
     "tools.restore_skill": "MNEME_TOOL_RESTORE_SKILL",
+    "tools.bash": "MNEME_TOOL_BASH",
+    "tools.write": "MNEME_TOOL_WRITE",
+    "tools.edit_file": "MNEME_TOOL_EDIT_FILE",
+    "tools.get_time": "MNEME_TOOL_GET_TIME",
+    "tools.save_tool": "MNEME_TOOL_SAVE_TOOL",
+    "tools.swap_model": "MNEME_TOOL_SWAP_MODEL",
+    "tools.swap_slot": "MNEME_TOOL_SWAP_SLOT",
     "runtime.hot_reload": "MNEME_HOT_RELOAD",
     "runtime.local_only": "MNEME_LOCAL_ONLY",
     "runtime.yolo": "MNEME_YOLO",
@@ -387,7 +394,7 @@ _CONFIG_ENV_MAP = {
     "openrouter_base_url": "OPENROUTER_BASE_URL",
 }
 
-_STRUCTURAL_SECTIONS = {"providers", "models", "mcp_servers", "filesystem", "debug", "terminal"}
+_STRUCTURAL_SECTIONS = {"providers", "models", "slots", "mcp_servers", "filesystem", "debug", "terminal"}
 
 # Repo root — used to locate model_templates.yaml (shipped alongside the proxy).
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1446,6 +1453,8 @@ def _reload_sampling_if_changed():
             print(f"  [CONFIG] template re-apply failed: {e}", flush=True)
     if "models" in data:
         CONFIG_DATA["models"] = data.get("models") or {}
+        if "slots" in data:
+            CONFIG_DATA["slots"] = data.get("slots") or {}
     if "model_template" in data:
         CONFIG_DATA["model_template"] = data.get("model_template") or ""
     if "filesystem" in data:
@@ -3415,6 +3424,181 @@ mntools.set_curation_hooks(
     remove_fn=_curation_remove,
     remove_allowed=ALLOW_MODEL_REMOVE,
 )
+
+# ─── Immutable-Base Model / Slot Swap Engine (in-memory overlay) ─────────
+# mneme.yaml is the immutable `default` slot. Both swap_model() and swap_slot()
+# always compute from _BASE_SNAPSHOT (never from the currently active slot) and
+# never rewrite mneme.yaml on disk.
+
+_SWAP_LOCK = threading.Lock()
+_BASE_SNAPSHOT = None
+_ACTIVE_SWAP = {"mode": "default", "slot": None, "expires_at": None, "turns_left": None}
+
+
+def _capture_base_snapshot():
+    global _BASE_SNAPSHOT
+    _BASE_SNAPSHOT = {
+        "MODEL": MODEL,
+        "MNEME_BACKEND": MNEME_BACKEND,
+        "OR_BASE_URL": OR_BASE_URL,
+        "OR_API_KEY": OR_API_KEY,
+        "provider": os.environ.get("MNEME_PROVIDER", ""),
+        "env": {
+            k: os.environ.get(k)
+            for k in list(_CONFIG_ENV_MAP.values()) + ["MNEME_MODEL", "MNEME_PROVIDER", "MNEME_YOLO"]
+        },
+    }
+
+
+def _apply_provider_runtime(prov_name: str):
+    global MNEME_BACKEND, OR_BASE_URL, OR_API_KEY
+    if not prov_name:
+        return None
+    prov = (CONFIG_DATA.get("providers") or {}).get(prov_name)
+    if not isinstance(prov, dict):
+        return f"unknown provider {prov_name!r}"
+    ptype = (prov.get("type") or "openai").strip().lower()
+    if ptype == "ollama":
+        MNEME_BACKEND = "ollama"
+    else:
+        MNEME_BACKEND = "openai"
+        if prov.get("base_url"):
+            OR_BASE_URL = str(prov["base_url"]).rstrip("/")
+        key_env = prov.get("api_key_env") or ""
+        if key_env:
+            k = os.environ.get(key_env) or _env_file_key(key_env) or ""
+            if k:
+                OR_API_KEY = k
+    os.environ["MNEME_PROVIDER"] = prov_name
+    return None
+
+
+def _revert_to_base_locked():
+    global MODEL, MNEME_BACKEND, OR_BASE_URL, OR_API_KEY, _ACTIVE_SWAP
+    if _BASE_SNAPSHOT is None:
+        _capture_base_snapshot()
+    MODEL = _BASE_SNAPSHOT["MODEL"]
+    MNEME_BACKEND = _BASE_SNAPSHOT["MNEME_BACKEND"]
+    OR_BASE_URL = _BASE_SNAPSHOT["OR_BASE_URL"]
+    OR_API_KEY = _BASE_SNAPSHOT["OR_API_KEY"]
+    for k, v in _BASE_SNAPSHOT["env"].items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    mntools.reload_config()
+    _ACTIVE_SWAP = {"mode": "default", "slot": None, "expires_at": None, "turns_left": None}
+
+
+def _tick_swap_expiry():
+    with _SWAP_LOCK:
+        if _ACTIVE_SWAP["mode"] == "default":
+            return
+        now = time.time()
+        exp = _ACTIVE_SWAP.get("expires_at")
+        tl = _ACTIVE_SWAP.get("turns_left")
+        if exp is not None and now >= exp:
+            print(f"  [SWAP] TTL expired -> reverting to default ({_BASE_SNAPSHOT[MODEL]})", flush=True)
+            _revert_to_base_locked()
+            return
+        if tl is not None:
+            if tl <= 0:
+                print(f"  [SWAP] turn budget exhausted -> reverting to default ({_BASE_SNAPSHOT[MODEL]})", flush=True)
+                _revert_to_base_locked()
+                return
+            _ACTIVE_SWAP["turns_left"] = tl - 1
+
+
+def _apply_model_swap(model: str = "", provider: str = None, turns: int = None, ttl_seconds: int = None) -> str:
+    global MODEL, _ACTIVE_SWAP
+    m = (model or "").strip()
+    if not m:
+        return "[swap_model error: missing model]"
+    with _SWAP_LOCK:
+        if _BASE_SNAPSHOT is None:
+            _capture_base_snapshot()
+        _revert_to_base_locked()
+        if m.lower() == "default":
+            return f"Reverted to default model: {MODEL}"
+        if provider:
+            err = _apply_provider_runtime(provider.strip())
+            if err:
+                _revert_to_base_locked()
+                return f"[swap_model error: {err}]"
+        MODEL = m
+        os.environ["MNEME_MODEL"] = m
+        _apply_models_dev_context(os.environ.get("MNEME_PROVIDER", ""), m)
+        exp = (time.time() + int(ttl_seconds)) if ttl_seconds else None
+        tl = int(turns) if turns else None
+        _ACTIVE_SWAP = {"mode": "model", "slot": None, "expires_at": exp, "turns_left": tl}
+        print(f"  [SWAP-MODEL] -> {MODEL} (provider={os.environ.get(MNEME_PROVIDER,)}, turns={tl}, ttl={ttl_seconds})", flush=True)
+        return f"Swapped model to {MODEL} (from immutable default; turns={tl}, ttl_seconds={ttl_seconds})."
+
+
+def _apply_slot_swap(slot: str = "", turns: int = None, ttl_seconds: int = None) -> str:
+    global MODEL, _ACTIVE_SWAP
+    s = (slot or "").strip()
+    slots = CONFIG_DATA.get("slots") or {}
+    if not s or s.lower() == "list":
+        names = sorted(slots.keys())
+        return f"Available slots: {names} (active={_ACTIVE_SWAP.get(slot) or default}, model={MODEL})"
+    with _SWAP_LOCK:
+        if _BASE_SNAPSHOT is None:
+            _capture_base_snapshot()
+        if s.lower() == "default":
+            _revert_to_base_locked()
+            return f"Reverted to default slot (model={MODEL})."
+        cfg = slots.get(s)
+        if not isinstance(cfg, dict):
+            return f"[swap_slot error: unknown slot {s!r}; available={sorted(slots.keys())}]"
+        # Optional external YAML file for slot overrides
+        if cfg.get("config_file"):
+            try:
+                _cf = Path(str(cfg["config_file"]))
+                if not _cf.is_absolute():
+                    _cf = Path(CONFIG_PATH).parent / _cf
+                _file_cfg = yaml.safe_load(_cf.read_text()) or {}
+                if isinstance(_file_cfg, dict):
+                    merged = dict(_file_cfg)
+                    merged.update({k: v for k, v in cfg.items() if k != "config_file"})
+                    cfg = merged
+            except Exception as e:
+                return f"[swap_slot error: failed reading config_file: {e}]"
+        _revert_to_base_locked()
+        if cfg.get("provider"):
+            err = _apply_provider_runtime(str(cfg["provider"]).strip())
+            if err:
+                _revert_to_base_locked()
+                return f"[swap_slot error: {err}]"
+        if cfg.get("model"):
+            MODEL = str(cfg["model"]).strip()
+            os.environ["MNEME_MODEL"] = MODEL
+            _apply_models_dev_context(os.environ.get("MNEME_PROVIDER", ""), MODEL)
+        if "yolo" in cfg:
+            os.environ["MNEME_YOLO"] = "1" if cfg["yolo"] else "0"
+        for section in ("tools", "sampling"):
+            sub = cfg.get(section)
+            if isinstance(sub, dict):
+                for k, v in sub.items():
+                    env_k = _CONFIG_ENV_MAP.get(f"{section}.{k}")
+                    if env_k:
+                        if isinstance(v, bool):
+                            os.environ[env_k] = "1" if v else "0"
+                        else:
+                            os.environ[env_k] = str(v)
+        mntools.reload_config()
+        eff_turns = turns if turns is not None else cfg.get("turns")
+        eff_ttl = ttl_seconds if ttl_seconds is not None else cfg.get("ttl_seconds")
+        exp = (time.time() + int(eff_ttl)) if eff_ttl else None
+        tl = int(eff_turns) if eff_turns else None
+        _ACTIVE_SWAP = {"mode": "slot", "slot": s, "expires_at": exp, "turns_left": tl}
+        print(f"  [SWAP-SLOT] -> {s} (model={MODEL}, turns={tl}, ttl={eff_ttl})", flush=True)
+        return f"Swapped to slot {s!r} (model={MODEL}, turns={tl}, ttl_seconds={eff_ttl})."
+
+
+_capture_base_snapshot()
+mntools.set_swap_hooks(_apply_model_swap, _apply_slot_swap)
+
 
 
 def _embed_or_zeros(text: str) -> np.ndarray:
@@ -8610,6 +8794,7 @@ def _compact_followup(followup: list, max_tokens: int, head_len: int) -> list:
 
 def process_chat(messages: list, session_id: str = "default", tools: list = None,
                  options: dict = None, max_tokens: int = None) -> dict:
+    _tick_swap_expiry()
     # Harness-run session ids are "run:<run_id>" — when set, publish this turn's
     # tool calls to the run's live stream buffer so the chat can watch them fire.
     _run_id = session_id[4:] if (session_id or "").startswith("run:") else None
@@ -10847,7 +11032,7 @@ if FLASK_OK:
             prov = (CONFIG_DATA.get("providers") or {}).get(name) or {}
             info = {"label": name, "base_url": prov.get("base_url", ""), "key_env": prov.get("api_key_env", ""), "kind": "openai"}
         if info.get("kind") == "ollama":
-            MNEME_BACKEND = "ollama"
+            MNEME_MNEME_BACKEND = "ollama"
             os.environ["MNEME_BACKEND"] = "ollama"
             _persist_backend_type("ollama")
         else:

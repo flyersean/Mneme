@@ -903,16 +903,77 @@ def _exec_remove_memory(args):
         return f"[remove_memory error: {type(e).__name__}: {e}]"
 
 
+# ─── Model / Slot swap tools (default OFF in public Mneme) ──────────────
+# Wired by mneme_proxy.set_swap_hooks() at startup. Both operate on an in-memory
+# overlay over the immutable mneme.yaml baseline (never mutating mneme.yaml).
+
+_swap_hooks = {
+    "swap_model": None,
+    "swap_slot": None,
+    "list_slots": None,
+}
+
+def set_swap_hooks(swap_model_fn, swap_slot_fn, list_slots_fn=None):
+    _swap_hooks["swap_model"] = swap_model_fn
+    _swap_hooks["swap_slot"] = swap_slot_fn
+    _swap_hooks["list_slots"] = list_slots_fn
+
+SWAP_MODEL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "swap_model",
+        "description": (
+            "Switch the active chat model in memory (starting from the immutable default config). "
+            "Mirrors the UI model-switch dialog without mutating mneme.yaml. "
+            "Optionally auto-reverts to default after `turns` turns or `ttl_seconds` seconds."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "model": {"type": "string", "description": "Model id to switch to (or default to revert)."},
+                "provider": {"type": "string", "description": "Optional provider name from mneme.yaml providers:."},
+                "turns": {"type": "integer", "description": "Optional number of turns before auto-reverting to default."},
+                "ttl_seconds": {"type": "integer", "description": "Optional TTL in seconds before auto-reverting to default."},
+            },
+            "required": ["model"],
+        },
+    },
+}
+
+SWAP_SLOT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "swap_slot",
+        "description": (
+            "Switch to a preconfigured slot from mneme.yaml `slots:` (overlaying its model, "
+            "provider, sampling, and tool overrides onto the immutable default config). "
+            "Pass slot=default to revert to the baseline config, or omit/pass list to see available slots."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "slot": {"type": "string", "description": "Configured slot name, default to revert, or list to inspect slots."},
+                "turns": {"type": "integer", "description": "Optional number of turns before auto-reverting to default."},
+                "ttl_seconds": {"type": "integer", "description": "Optional TTL in seconds before auto-reverting to default."},
+            },
+            "required": ["slot"],
+        },
+    },
+}
+
+_DEFAULT_OFF_TOOLS = {"swap_model", "swap_slot"}
+
 # ─── Per-tool enable flags ─────────────────────────────────────────────
 # Each read-only server tool can be disabled individually via config
 # (tools.<name>: false -> MNEME_TOOL_<NAME>=0). bash/write are gated separately
 # by NATIVE_TOOLS_MODE. Default: all enabled.
 
 def _tool_enabled(name: str) -> bool:
-    """Whether a read-only server tool is enabled (default on)."""
+    """Whether a server/native tool is enabled (default on, except _DEFAULT_OFF_TOOLS)."""
     if name == "search_memory" and os.environ.get("MNEME_MEMORY_ENABLED", "1") == "0":
         return False  # memory disabled — search_memory has nothing to search
-    return os.environ.get(f"MNEME_TOOL_{name.upper()}", "1") == "1"
+    default = "0" if name in _DEFAULT_OFF_TOOLS else "1"
+    return os.environ.get(f"MNEME_TOOL_{name.upper()}", default) == "1"
 
 
 def enabled_readonly_tools():
@@ -958,30 +1019,41 @@ def native_exec_names(client_tools):
     its own flag (MNEME_TOOL_START_RUN) and is independent of NATIVE_TOOLS_MODE.
     """
     out = set()
-    out.add("get_time")  # authoritative live clock - always native
+    if _tool_enabled("get_time"):
+        out.add("get_time")
     if os.environ.get("MNEME_YOLO", "0") == "1":
-        out.update({"bash", "write", "edit_file", "start_run", "resume_run", "replan_run", "note_run",
-                    "pause_run", "cancel_run", "retry_run", "schedule_job", "delete_runs", "delete_proxy"})
-        return out
-    if NATIVE_TOOLS_MODE == "on":
-        out.update({"bash", "write", "edit_file"})
-    elif NATIVE_TOOLS_MODE != "off":
-        client_names = {_tool_name(t) for t in (client_tools or [])}
-        if "bash" not in client_names:
-            out.add("bash")
-        if "write" not in client_names:
-            out.add("write")
-        if "edit_file" not in client_names:
-            out.add("edit_file")
-    if os.environ.get("MNEME_TOOL_START_RUN", "1") == "1":
-        out.update({"start_run", "resume_run", "replan_run", "note_run",
-                    "pause_run", "cancel_run", "retry_run"})
-    if os.environ.get("MNEME_TOOL_SCHEDULE_JOB", "1") == "1":
-        out.add("schedule_job")
-    if os.environ.get("MNEME_TOOL_DELETE_RUNS", "1") == "1":
-        out.add("delete_runs")
-    if os.environ.get("MNEME_TOOL_DELETE_PROXY", "1") == "1":
-        out.add("delete_proxy")
+        for _n in ("bash", "write", "edit_file"):
+            if _tool_enabled(_n):
+                out.add(_n)
+        if _tool_enabled("start_run"):
+            out.update({"start_run", "resume_run", "replan_run", "note_run",
+                        "pause_run", "cancel_run", "retry_run"})
+        for _n in ("schedule_job", "delete_runs", "delete_proxy"):
+            if _tool_enabled(_n):
+                out.add(_n)
+    else:
+        if NATIVE_TOOLS_MODE == "on":
+            for _n in ("bash", "write", "edit_file"):
+                if _tool_enabled(_n):
+                    out.add(_n)
+        elif NATIVE_TOOLS_MODE != "off":
+            client_names = {_tool_name(t) for t in (client_tools or [])}
+            for _n in ("bash", "write", "edit_file"):
+                if _n not in client_names and _tool_enabled(_n):
+                    out.add(_n)
+        if _tool_enabled("start_run"):
+            out.update({"start_run", "resume_run", "replan_run", "note_run",
+                        "pause_run", "cancel_run", "retry_run"})
+        if _tool_enabled("schedule_job"):
+            out.add("schedule_job")
+        if _tool_enabled("delete_runs"):
+            out.add("delete_runs")
+        if _tool_enabled("delete_proxy"):
+            out.add("delete_proxy")
+    if _tool_enabled("swap_model") and _swap_hooks.get("swap_model") is not None:
+        out.add("swap_model")
+    if _tool_enabled("swap_slot") and _swap_hooks.get("swap_slot") is not None:
+        out.add("swap_slot")
     return out
 
 
@@ -1005,9 +1077,11 @@ def assemble_tools(client_tools):
     _native_defs = {"bash": NATIVE_BASH_TOOL, "write": NATIVE_WRITE_TOOL, "edit_file": EDIT_FILE_TOOL, "get_time": GET_TIME_TOOL, "start_run": START_RUN_TOOL,
                     "resume_run": RESUME_RUN_TOOL, "replan_run": REPLAN_RUN_TOOL, "note_run": NOTE_RUN_TOOL,
                     "pause_run": PAUSE_RUN_TOOL, "cancel_run": CANCEL_RUN_TOOL, "retry_run": RETRY_RUN_TOOL,
-                    "schedule_job": SCHEDULE_JOB_TOOL, "delete_runs": DELETE_RUNS_TOOL, "delete_proxy": DELETE_PROXY_TOOL}
+                    "schedule_job": SCHEDULE_JOB_TOOL, "delete_runs": DELETE_RUNS_TOOL, "delete_proxy": DELETE_PROXY_TOOL,
+                    "swap_model": SWAP_MODEL_TOOL, "swap_slot": SWAP_SLOT_TOOL}
     for n in ("bash", "write", "edit_file", "get_time", "start_run", "resume_run", "replan_run", "note_run",
-              "pause_run", "cancel_run", "retry_run", "schedule_job", "delete_runs", "delete_proxy"):
+              "pause_run", "cancel_run", "retry_run", "schedule_job", "delete_runs", "delete_proxy",
+              "swap_model", "swap_slot"):
         if n in native_exec_names(client_tools):
             add(_native_defs[n])
     for t in (client_tools or []):
@@ -1224,6 +1298,27 @@ def _exec_edit_file(file_path, old_string, new_string, expected_replacements=1):
 
 def execute_native_tool(name, args):
     """Dispatch a native bash/write/start_run call server-side. Returns a result string."""
+    if name == "swap_model":
+        fn = _swap_hooks.get("swap_model")
+        if fn is None:
+            return "[swap_model unavailable: not wired]"
+        a = args or {}
+        return fn(
+            model=a.get("model", ""),
+            provider=a.get("provider"),
+            turns=a.get("turns"),
+            ttl_seconds=a.get("ttl_seconds"),
+        )
+    if name == "swap_slot":
+        fn = _swap_hooks.get("swap_slot")
+        if fn is None:
+            return "[swap_slot unavailable: not wired]"
+        a = args or {}
+        return fn(
+            slot=a.get("slot", ""),
+            turns=a.get("turns"),
+            ttl_seconds=a.get("ttl_seconds"),
+        )
     if name == "get_time":
         import time as _t
         _now = _t.time()
