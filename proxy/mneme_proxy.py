@@ -5250,9 +5250,89 @@ def query_utility_model(messages: list, timeout: Optional[int] = None,
                            max_tokens=max_tokens)
 
 
+_BELIEF_EVOLUTION_QUESTION = {
+    "type": "choice",
+    "instructions": "Does the newer information update or contradict the older information?",
+    "criteria": {
+        "update": (
+            "The newer info supersedes, replaces, or refines a fact in the older info "
+            "(e.g. a value, port, config, or status changed)."
+        ),
+        "contradict": (
+            "The newer info directly contradicts the older info so both cannot be true."
+        ),
+        "compatible": (
+            "They are compatible, about different aspects, a temporary test, "
+            "a different environment, or just an extra detail."
+        ),
+    },
+}
+
+
+def _classify_belief_relation(old_text: str, new_text: str):
+    """Classify whether newer chunk text updates or contradicts older chunk text.
+
+    Uses the Jev classifier (OpenRouter Decisions API) when decision.engine == 'jev'
+    and not LOCAL_ONLY. Falls back to the chat model only if decision.engine == 'llm'
+    or (Jev errors and decision.fallback == 'chat').
+    Returns (verdict, reason) where verdict is 'UPDATE', 'CONTRADICT', or 'NO'.
+    """
+    if DECISION_ENGINE == "jev" and not LOCAL_ONLY:
+        try:
+            state = {
+                "older": old_text[:MAX_MSG_TEXT_CHARS],
+                "newer": new_text[:MAX_MSG_TEXT_CHARS],
+            }
+            r = decide(state, {"relation": _BELIEF_EVOLUTION_QUESTION}, timeout=15)
+            winner, conf, probs = choice_winner(r, "relation")
+            p = float((probs or {}).get(winner, conf)) if winner else 0.0
+            if winner in ("update", "contradict") and p >= ACCEPT_AT:
+                verb = "updated" if winner == "update" else "contradicted"
+                return winner.upper(), f"{verb} by newer information (jev p={p:.2f})"
+            return "NO", ""
+        except Exception as e:
+            _log_error("_check_belief_evolution:jev", e)
+            if DECISION_FALLBACK != "chat":
+                return "NO", ""
+    elif DECISION_ENGINE != "llm" and DECISION_FALLBACK != "chat":
+        return "NO", ""
+
+    # Generative fallback (decision.engine == 'llm' or Jev error with fallback == 'chat')
+    q = [{"role": "user", "content": (
+        "Compare these two pieces of information about the same topic:\n\n"
+        f"OLDER: {old_text[:MAX_MSG_TEXT_CHARS]}\n\n"
+        f"NEWER: {new_text[:MAX_MSG_TEXT_CHARS]}\n\n"
+        "Does the newer information UPDATE or CONTRADICT the older one?\n"
+        "Reply on one line: the verdict (UPDATE, CONTRADICT, or NO), then a "
+        "short reason after a colon.\n"
+        "UPDATE means the newer info supersedes or refines the older (a fact "
+        "changed).\n"
+        "CONTRADICT means they cannot both be true.\n"
+        "NO means they are compatible or about different aspects.\n"
+        "Return UPDATE/CONTRADICT only if the newer replaces or invalidates the "
+        "older — NOT if it is a temporary test, a different environment, or an "
+        "extra detail.\n"
+        "Example: UPDATE: port moved from 8000 to 8081"
+    )}]
+    r = query_model(q)
+    raw = (r.get("content", "") or "").strip()
+    if ":" in raw:
+        answer = raw.split(":")[0].strip().upper()
+        reason = raw.split(":", 1)[1].strip()[:160]
+    else:
+        answer = raw.upper()
+        reason = ""
+    if "UPDATE" in answer:
+        return "UPDATE", reason or "updated by newer information"
+    if "CONTRADICT" in answer:
+        return "CONTRADICT", reason or "contradicted by newer information"
+    return "NO", ""
+
+
 def _check_belief_evolution(new_chunk_id: str, topic_label: str):
-    """Async: ask 35B if new chunk updates/contradicts older chunks on same topic.
-    Marks superseded chunks in DB to prevent conflicting context injection."""
+    """Async: classify whether new chunk updates/contradicts older chunks on same topic.
+    Uses the Jev classifier (OpenRouter Decisions API) by default; marks superseded
+    chunks in DB to prevent conflicting context injection."""
     try:
         # Find older chunks on same topic (not already superseded)
         older = db.execute(
@@ -5285,36 +5365,10 @@ def _check_belief_evolution(new_chunk_id: str, topic_label: str):
                 _log_error("_check_belief_evolution:parse_old", e)
                 continue
             
-            # Ask the reconciler to compare and give a one-line "what changed"
-            q = [{"role": "user", "content": (
-                "Compare these two pieces of information about the same topic:\n\n"
-                f"OLDER: {old_text[:MAX_MSG_TEXT_CHARS]}\n\n"
-                f"NEWER: {new_text[:MAX_MSG_TEXT_CHARS]}\n\n"
-                "Does the newer information UPDATE or CONTRADICT the older one?\n"
-                "Reply on one line: the verdict (UPDATE, CONTRADICT, or NO), then a "
-                "short reason after a colon.\n"
-                "UPDATE means the newer info supersedes or refines the older (a fact "
-                "changed).\n"
-                "CONTRADICT means they cannot both be true.\n"
-                "NO means they are compatible or about different aspects.\n"
-                "Return UPDATE/CONTRADICT only if the newer replaces or invalidates the "
-                "older — NOT if it is a temporary test, a different environment, or an "
-                "extra detail.\n"
-                "Example: UPDATE: port moved from 8000 to 8081"
-            )}]
-            r = query_model(q)
-            raw = (r.get("content", "") or "").strip()
-            if ":" in raw:
-                answer = raw.split(":")[0].strip().upper()
-                reason = raw.split(":", 1)[1].strip()[:160]
-            else:
-                answer = raw.upper()
-                reason = ""
+            answer, _reason = _classify_belief_relation(old_text, new_text)
             
-            if "UPDATE" in answer or "CONTRADICT" in answer:
+            if answer in ("UPDATE", "CONTRADICT"):
                 _now = time.strftime("%Y-%m-%dT%H:%M:%S")
-                _reason = reason or ("updated by newer information" if "UPDATE" in answer
-                                     else "contradicted by newer information")
                 with _db_lock:
                     db.execute(
                         "UPDATE chunks SET superseded_by = ?, superseded_at = ?, "
@@ -9934,7 +9988,7 @@ HARNESS = None
 SKILLS = None  # skills registry, surfaced to the chat path (set in _init_harness)
 
 
-from mneme.decisions import (decide, noul, noul_prob, ACCEPT_AT, REJECT_AT,
+from mneme.decisions import (decide, noul, noul_prob, choice_winner, ACCEPT_AT, REJECT_AT,
                              DECISION_ENGINE, DECISION_LLM, DECISION_FALLBACK, llm_decide)
 
 
