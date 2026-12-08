@@ -23,9 +23,14 @@ this module + PROVIDER_CATALOG's wire exceptions.
 
 import json
 import os
+import time
+import urllib.request
 
 _REG = None
 _REG_PATH = None
+_FETCH_ATTEMPTED = False
+_MODELS_DEV_URL = "https://models.dev/api.json"
+_CACHE_TTL_SECONDS = 86400  # refresh cached models.dev once per 24h
 
 # Base URLs for providers whose endpoint is NOT in models.dev's `api` field — their
 # endpoint lives in the Vercel AI SDK's dedicated packages. Verified against the SDK's
@@ -43,6 +48,13 @@ MODELS_DEV_BASE_URL_OVERRIDES = {
 }
 
 
+def _default_cache_path():
+    cd = os.environ.get("MNEME_CHUNK_DIR")
+    if cd and os.path.isdir(cd):
+        return os.path.join(cd, "models-dev.api.json")
+    return os.path.join(os.path.expanduser("~"), ".cache", "mneme", "models-dev.api.json")
+
+
 def _candidates():
     cands = []
     if os.environ.get("MODELS_DEV_PATH"):
@@ -51,21 +63,73 @@ def _candidates():
     if cd:
         cands.append(os.path.join(cd, "models-dev.api.json"))
         cands.append(os.path.join(os.path.dirname(cd), "models-dev.api.json"))
+    cands.append(os.path.join(os.path.expanduser("~"), ".cache", "mneme", "models-dev.api.json"))
     cands.append("/home/ubuntu/mneme/chunks/models-dev.api.json")
     return cands
 
 
+def _fetch_to_cache(dest_path):
+    """Best-effort fetch of models.dev/api.json into dest_path (atomic write).
+    Never raises — offline or firewall setups simply fall back to existing/empty."""
+    global _FETCH_ATTEMPTED
+    if _FETCH_ATTEMPTED:
+        return None
+    _FETCH_ATTEMPTED = True
+    try:
+        parent = os.path.dirname(dest_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        req = urllib.request.Request(
+            _MODELS_DEV_URL,
+            headers={"User-Agent": "mneme-proxy/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read()
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) or not data:
+            return None
+        tmp = dest_path + f".tmp.{os.getpid()}"
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, dest_path)
+        return data
+    except Exception:
+        return None
+
+
 def _load():
     global _REG, _REG_PATH
+    best_path = None
+    best_data = None
     for c in _candidates():
         if c and os.path.isfile(c):
             try:
                 with open(c, "r", encoding="utf-8") as f:
-                    _REG = json.load(f)
-                _REG_PATH = c
-                return _REG
+                    best_data = json.load(f)
+                best_path = c
+                break
             except Exception:
                 continue
+
+    # Auto-fetch if missing, or refresh if the cached copy is older than 24h.
+    stale = False
+    if best_path is not None:
+        try:
+            stale = (time.time() - os.path.getmtime(best_path)) > _CACHE_TTL_SECONDS
+        except OSError:
+            stale = False
+    if best_data is None or stale:
+        dest = best_path or _default_cache_path()
+        fresh = _fetch_to_cache(dest)
+        if fresh is not None:
+            _REG = fresh
+            _REG_PATH = dest
+            return _REG
+
+    if best_data is not None:
+        _REG = best_data
+        _REG_PATH = best_path
+        return _REG
     _REG = {}
     _REG_PATH = None
     return _REG

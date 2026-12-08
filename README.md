@@ -1,39 +1,33 @@
 # Mneme
 
-**Persistent memory, tools, and a durable agent harness for any OpenAI-compatible model.**
+**A self-hosted AI architecture layer: persistent memory, real tools, a durable agent harness, and a full web UI for any OpenAI-compatible model.**
 
 > ⚠️ **Experimental / pre-1.0 — under active development.** Built iteratively with AI, reviewed by a human.
 
-Mneme is a proxy that sits between your app and a model backend. It remembers what was
-said, retrieves the right parts back later, gives the model real tools, and can run
-long multi-step jobs that outlive a single chat turn.
+Mneme runs both as a **standalone web app** and as a **programmable OpenAI-compatible substrate** you can build other AI projects on top of. It sits between your client and your model backend — remembering conversations with provenance, retrieving relevant context over an absolute similarity floor, exposing real tools and MCP servers, and running durable multi-step agent jobs on disk.
 
-Works with **local Ollama models** or **any hosted OpenAI-compatible provider** —
-OpenRouter, OpenAI, DeepSeek, Groq, and the 200+ providers in the
-[models.dev](https://models.dev) registry. Point Pi, Open WebUI, a script, or any
-OpenAI-compatible client at it.
+Works with **local Ollama models** or **any hosted OpenAI-compatible provider** — OpenRouter, OpenAI, DeepSeek, Groq, Venice, and the 300+ providers in the [models.dev](https://models.dev) registry. Point any OpenAI SDK, Open WebUI, Pi, or custom script at it.
 
 ```text
-      any OpenAI-compatible client
-                   │
-                   ▼
-        ┌────────────────────────┐
-        │      Mneme proxy       │
-        │  memory · tools · MCP  │
-        │  provenance · harness  │
-        └───────┬────────┬───────┘
-                │        │
-                ▼        ▼
-          SQLite + FAISS   model backend
-          (memory DB)      Ollama / hosted API
+   Web UI (/chat, /runs, /memory, ...)  or  any OpenAI-compatible client
+                                  │
+                                  ▼
+                    ┌───────────────────────────┐
+                    │        Mneme proxy        │
+                    │  memory · tools · MCP     │
+                    │  provenance · harness     │
+                    └───────┬───────────┬───────┘
+                            │           │
+                            ▼           ▼
+                      SQLite + FAISS    model backend
+                      (memory DB)       Ollama / hosted API
 ```
 
 ---
 
 ## Try it in five minutes
 
-You need Python 3 and a model backend. If you don't have one, the installer can set up
-Ollama locally.
+You need Python 3 and either a hosted API key or a local Ollama server.
 
 **1. Install** (on the machine that will run the proxy):
 
@@ -42,8 +36,7 @@ curl -sSL -o /tmp/install.sh https://raw.githubusercontent.com/flyersean/Mneme/m
   && MNEME_BRANCH=main bash /tmp/install.sh
 ```
 
-It asks `y/N` before each large download (Ollama, Chromium, Hound). Answer `n` to all
-three if you already have a hosted API key — the proxy needs none of them.
+The installer prompts `y/N` before each large download (Ollama, Chromium, Hound). Answer `n` to all three if you already have a hosted API key.
 
 **2. Configure:**
 
@@ -52,16 +45,14 @@ curl -sSL -o /tmp/setup.py https://raw.githubusercontent.com/flyersean/Mneme/mai
   && MNEME_BRANCH=main python3 /tmp/setup.py
 ```
 
-A wizard asks for your provider, API key, and model for each of the three model roles
-(chat, embedder, labeler), then writes the config, starts the proxy, and health-checks it.
+The wizard sets your provider, API key, and models (chat, embedder, labeler), writes `mneme.yaml`, starts the proxy, and health-checks it.
 
 **3. Open it:** <http://localhost:8080/chat>
 
-Pick a chat model from the picker if you didn't set one. That's it — start talking, and
-Mneme starts remembering.
+Pick a chat model from the picker if you didn't set one, and start talking.
 
 <details>
-<summary>Other ways to install</summary>
+<summary>Other install options (non-interactive, macOS, custom path, remote GPU pod)</summary>
 
 **Non-interactive** (installs all optional components without prompting):
 
@@ -70,7 +61,7 @@ curl -sSL https://raw.githubusercontent.com/flyersean/Mneme/main/scripts/install
   | MNEME_BRANCH=main MNEME_YES=1 bash
 ```
 
-**macOS** (⚠ untested — no Mac was available to verify):
+**macOS** (untested):
 
 ```bash
 curl -sSL -o /tmp/install_mac.sh https://raw.githubusercontent.com/flyersean/Mneme/main/scripts/install_mac.sh \
@@ -79,94 +70,98 @@ curl -sSL -o /tmp/install_mac.sh https://raw.githubusercontent.com/flyersean/Mne
 
 **Read before you run:** `git clone` the repo and run `./scripts/install.sh`.
 
-**Install somewhere else:** the code goes to `~/mneme/repo` by default. To use a
-different folder, `cd` into an empty directory and answer **y** to the installer's
-"Install into the current directory instead?" prompt (or set `MNEME_REPO_DIR=<path>`).
+**Custom install folder:** defaults to `~/mneme/repo`. To install elsewhere, `cd` into an empty directory and answer **y** when prompted, or set `MNEME_REPO_DIR=<path>`.
 
-**Remote GPU pod:** run the installer and setup on the pod, then from your laptop:
+**Remote GPU pod:** run install + setup on the pod, then from your laptop:
 
 ```bash
 curl -sSL -o /tmp/mneme_connect.py https://raw.githubusercontent.com/flyersean/Mneme/main/scripts/mneme_connect.py \
   && python3 /tmp/mneme_connect.py
 ```
 
-That opens a stay-alive SSH tunnel and prints the local URLs.
+This opens a stay-alive SSH tunnel and prints your local URLs.
 
 </details>
 
 ### Starting and stopping
 
-The installer puts a `mneme` command on your PATH. Each instance lives in its own
-directory and runs in the foreground (Ctrl-C to stop; re-running restarts it cleanly):
+Each instance lives in its own directory and runs in the foreground (`Ctrl-C` to stop, re-run to restart):
 
 ```bash
 cd ~/mneme/chunks/instances/8080 && mneme
 ```
 
-You can also use the dashboard's **Shut down this proxy** button.
+You can also stop an instance from the dashboard's **Shut down this proxy** button.
 
 ---
 
 ## Why not just a chat-history database?
 
-Three decisions separate Mneme from "store the transcript, paste it back":
+Three design choices separate Mneme from "save the transcript and paste it back":
 
-**Retrieval has a confidence floor.** Mneme doesn't inject the nearest memory just
-because it's the nearest. A chunk must clear an absolute similarity threshold to be used
-at all — irrelevant context is worse than no context.
-
-**Memory carries provenance, not just content.** Every chunk is tagged *observed* (user
-input, a fetched page, a tool result) or *claim* (model output). Model-generated content
-is re-injected with an `[UNVERIFIED]` marker so the model can't quietly re-assert its own
-earlier output as fact — which is how a hallucination, once saved, becomes permanent.
-
-**Bad memories are correctable.** Any chunk can be flagged or taken out of circulation,
-with every action in an audit log. A model can *propose* that a chunk is wrong; only you
-can act on it.
+- **Confidence-floored retrieval.** Mneme doesn't inject the nearest chunk just because it's the nearest. A memory must clear an absolute similarity threshold (`retrieval.inject_min_similarity`) to enter context — irrelevant recall is worse than no recall.
+- **Provenance on every chunk.** Chunks are tagged as *observed* (user input, fetched pages, tool results) or *claim* (model output). Model-generated content is re-injected as `[UNVERIFIED]` so a saved hallucination cannot quietly bootstrap itself into fact.
+- **Correctable memory & belief evolution.** Any chunk can be flagged or removed (reversibly, with an audit log), and belief supersession is evaluated by a dedicated classifier. Models can *flag* suspect memories; only you can remove them.
 
 ---
 
 ## What you get
 
-| Feature | What it does |
+| Capability | What it does |
 |---|---|
-| **Memory** | Topic-aware chunking, LLM labeling, FAISS vector search gated by an absolute similarity floor, recency-weighted scoring, full-page chunking for fetched URLs. Embeddings self-heal across machines and embedders. |
-| **Tools** | `search_memory`, `read_file`, `fetch_url` (with JS rendering), `web_search`, `bash`, `write` — each with an on/off flag. Read-only tools run in parallel. |
-| **Agent harness** | Durable multi-step runs that survive restarts: planning, verification, pause/resume/retry, checkpoints, an append-only event log, and a cron-style job scheduler. |
-| **MCP client** | Install any tool by pointing at an MCP server (stdio or HTTP). Tools hot-add with no restart. |
-| **Provenance grading** | The model's sources are graded on *honesty*, not correctness — "I don't know" beats fabrication; fabricated citations fail. |
-| **Vision** | Images pass through to vision-capable backends and are remembered like articles. |
-| **Swarms** | A declarative multi-agent workflow engine — see [Swarms](#swarms). |
-| **Extensions** | Separate HTTP programs: swarm, Pi bridge, terminal/Telegram gateways, canvas, mind-inject. |
-| **Web UI** | Dashboard, chat, memory browser, prompt editor, runs, strategies, extensions, tokens, users. Light/dark/custom themes. |
+| **Memory** | Topic-aware chunking, LLM topic labeling, FAISS vector search gated by an absolute similarity floor, recency-weighted scoring, full-page chunking for fetched URLs, and self-healing embeddings across machines/embedders. |
+| **Tools** | `search_memory`, `read_file`, `bash`, `write`, `edit_file`, `fetch_url` (with optional JS rendering), `web_search`, `read_image`, config introspection, harness control, skills — each individually toggleable in config. Read-only tools run in parallel. |
+| **Agent harness** | Durable multi-step runs with an ICM-style project folder on disk, numbered stage folders, verification gates, pause/resume/retry/replan, checkpoints, an append-only event log, and a cron-style job scheduler. |
+| **Skills library** | Versioned `SKILL.md` playbooks auto-injected when relevant (`skills/`), manageable at runtime via UI or tool calls. |
+| **MCP client** | Connect any stdio or HTTP MCP server; tools hot-add without restarting the proxy. |
+| **Provenance grading** | Grades model honesty rather than lucky guesses — citing real sources or admitting uncertainty passes; fabricated citations fail. |
+| **Vision** | Images pass through to vision-capable backends and are archived in memory alongside text. |
+| **Web UI** | Full browser interface (chat, dashboard, memory, prompts, runs, skills, strategies, extensions, templates, Ollama, tokens, users) with light/dark/custom themes. |
+| **Extensions** | Separate HTTP services governed by a versioned Extension API contract — including the **Canvas IDE**, **Swarms**, **Browser automation**, Pi bridge, and gateways. |
 
 ### The web UI
 
 | URL | Page |
 |---|---|
-| `/` | **Dashboard** — live status (model, chunk count) + links to every page |
-| `/chat` | **Chat UI** — the main interface: chat, slash-commands, file browser, model switcher |
-| `/memory` | **Memory management** — review, filter, flag and remove stored chunks (reversible) |
-| `/instructions` | **Prompt editor** — every injected prompt, editable inline |
-| `/runs` | **Agent harness** — runs, events, skills, profiles, approvals, scheduled jobs |
-| `/strategies` | **Strategy layer** — the self-improving memory's learned strategies |
-| `/extensions` | **Extensions** — discover, configure, run and stop HTTP extensions |
-| `/templates` | **Model templates** — known-good settings and Modelfiles |
+| `/` | **Dashboard** — live model/chunk status and links to every page |
+| `/chat` | **Chat UI** — main workspace with live model badge, slash-commands, file browser, model switcher, and capped DOM history |
+| `/memory` | **Memory management** — search, filter, flag, and reversibly remove stored chunks |
+| `/instructions` | **Prompt editor** — inspect and edit every injected prompt inline |
+| `/runs` | **Agent harness** — runs, stages, events, skills, profiles, approvals, scheduled jobs |
+| `/strategies` | **Strategy layer** — inspect learned strategies from past sessions |
+| `/extensions` | **Extensions** — discover, configure, start, and stop HTTP extensions |
+| `/templates` | **Model templates** — reusable sampling presets and Modelfiles |
 | `/ollama` | **Ollama** — browse and pull local models |
-| `/tokens` | **API tokens** — mint, list, and revoke tokens for agents and extensions |
-| `/users` | **Accounts** (admin only) — add and remove accounts, reset passwords |
-
-The UI is responsive down to phone width. The mobile layout is newer and still rough
-around the edges; desktop is the polished reference.
+| `/tokens` | **API tokens** — mint, list, and revoke tokens for scripts and extensions |
+| `/users` | **Accounts** (admin only) — manage accounts and reset passwords |
 
 ---
 
 ## The agent harness
 
-A **run** is a goal that outlives a single chat turn. The harness — not the model — owns
-its state: tasks, steps, tool calls, artifacts, checkpoints and an append-only event log
-live in `harness.db`. Each step is an ordinary Mneme turn, and only counts as done when
-the harness verifies it.
+A **run** is a multi-step goal that outlives a single chat turn. The harness — not the model — owns its state: plans, tasks, steps, tool calls, artifacts, checkpoints, and an append-only event log live in `harness.db`. Each step only completes after the harness verifies it.
+
+### Per-run project workspace (ICM layout)
+
+Every run gets its own self-contained project folder on disk with numbered stage folders and verification gates. During a run, `bash`, `write`, and `edit_file` are automatically scoped to that run's `workspace/` directory:
+
+```text
+<runs_root>/<run_id>/
+├── PROJECT.md            # High-level index: goal, folder map, and stage table
+├── _shared/              # Stable references (specs, schemas, templates) — untouched by retries
+├── input/                # Files handed to the run
+├── workspace/            # Working project directory (cwd for bash/write/edit_file)
+├── stages/               # Numbered stage folders per planned task
+│   └── 01_<slug>/
+│       ├── CONTEXT.md    # Scoped task contract: goal, inputs, instructions, verify rules
+│       ├── output/       # Stage deliverables
+│       └── check.md      # Verification gate result (PASS or FAIL: <reason>)
+├── artifacts/            # Final deliverables produced by the run
+├── logs/                 # Run-specific logs
+└── checkpoints/          # Human-readable mirror of ledger checkpoints
+```
+
+### Driving runs via HTTP or chat
 
 ```bash
 curl -s localhost:8080/runs -H 'Content-Type: application/json' -d \
@@ -177,7 +172,7 @@ curl -s localhost:8080/runs -H 'Content-Type: application/json' -d \
 curl -s localhost:8080/runs/<run_id>          # status, tasks, steps, artifacts
 ```
 
-Or drive it from chat — these commands are typed by **you** and never seen by the model:
+Chat commands (intercepted by the proxy; never sent to the model):
 
 ```text
 /run <goal>              start a structured (planner/verify) run
@@ -198,240 +193,144 @@ Or drive it from chat — these commands are typed by **you** and never seen by 
 /jobs  /config  /models  /metrics  /help
 ```
 
-Full guide: [`docs/harness/USER_GUIDE.md`](docs/harness/USER_GUIDE.md) ·
-spec: [`docs/harness/SPEC.md`](docs/harness/SPEC.md).
+Full guide: [`docs/harness/USER_GUIDE.md`](docs/harness/USER_GUIDE.md) · spec: [`docs/harness/SPEC.md`](docs/harness/SPEC.md).
 
 ---
 
-## Swarms
+## Extensions
 
-`extensions/swarm` is a declarative agent-workflow engine. You describe a workflow in
-`swarm_config.yaml` — which agents run, what each reads, where it writes, how it branches,
-retries and parallelizes — and the orchestrator drives it. Agents communicate through
-files on disk (a shared blackboard) rather than by negotiating with each other.
+Extensions are **separate processes that talk to a Mneme proxy over HTTP only** — they never import proxy internals or touch its database. A versioned v1 contract is documented in [`docs/EXTENSION_API.md`](docs/EXTENSION_API.md) with a working reference service in [`extensions/example-echo/`](extensions/example-echo/). Drop an `extension.yaml` manifest in an extension directory to manage it from `/extensions`.
 
-It exists to test one hypothesis, honestly stated: *can several small locally-runnable
-models, given memory, tools, roles and a structured workflow, do work that would normally
-need one large model?* **That has not been demonstrated quantitatively yet**, and the
-system is sensitive to configuration — some combinations work well, some don't work at
-all. Tuning is part of using it.
+### Canvas IDE (`extensions/canvas/`)
 
-See [`extensions/swarm/README.md`](extensions/swarm/README.md) and
-[`SWARM_REFERENCE.md`](extensions/swarm/SWARM_REFERENCE.md).
+A full web-based code editor and AI workbench backed by your Mneme proxy (runs standalone, default port `9090`):
+
+- **Modern IDE interface** — midnight + aurora dark theme and full light theme, 43 inline SVG icons, file-type aware explorer, live HTML/asset preview, Python runner, and version history.
+- **Project Workspace & scaffolding** — switch to any folder on disk or create a new project directory from the top-bar workspace picker, optionally seed it with non-destructive starter templates (**Web App**, **Python App**, **Full-Stack**), and scaffold nested multi-file structures in one shot from a path list or ASCII tree.
+- **Console error capture & Problems panel** — preview iframes automatically capture `console.error/warn/log`, `window.onerror`, and unhandled promise rejections (and Python runs parse tracebacks) into a clickable Problems panel with line jumps and deduplicated counts.
+- **High-contrast editor diagnostics** — error and warning lines highlight cleanly in CodeMirror without washing out syntax colors.
+- **Context-aware Fix bugs & split-screen diff** — **Fix bugs** and **Fix errors** pass captured runtime errors straight to the model; after any AI edit, an optional side-by-side split-screen diff lets you inspect changed lines and **Keep**, **Revert**, or **Close**.
+- **Multi-file AI chat** — chat responses using ```` ```file:<path> ```` blocks can create or update multiple files across the active project root, and live preview serves relative assets from that root.
+
+### Swarms (`extensions/swarm/`)
+
+A declarative multi-agent workflow engine driven by `swarm_config.yaml`. Define steps, models, directories to read/write, branching (`goto` / `if`), retries, and parallel fan-out; agents communicate cleanly through files on disk (a shared blackboard) using either the serial (`swarm_orchestrator.py`) or parallel (`swarm_p_orchestrator.py`) orchestrator. See [`extensions/swarm/README.md`](extensions/swarm/README.md) and [`extensions/swarm/SWARM_REFERENCE.md`](extensions/swarm/SWARM_REFERENCE.md).
+
+### Browser automation (`extensions/browser/` + `skills/browser-use/`)
+
+Two-tier headless/headed browser automation without adding tool-schema bloat to the proxy:
+
+- **Tier 1 (`agent-browser` CLI + skill):** uses Vercel Labs' `agent-browser` CLI over CDP via Mneme's existing `bash` tool with compact accessibility-tree refs (`@e1`, `@e2`, …) and `read_image` for screenshots. Auto-injected only when needed via `skills/browser-use/SKILL.md`.
+- **Tier 2 (`browse_task.py`):** optional autonomous Python sub-agent (`browser-use`) pointed at a Mneme proxy `/v1` endpoint to delegate long multi-page web tasks cleanly.
+
+### Other shipped extensions
+
+- **`extensions/gateways/`** — terminal and Telegram chat gateways.
+- **`extensions/pi/`** — bridge for the Pi coding agent.
+- **`extensions/mind-inject/`** — external context/mind injection bridge.
+- **`extensions/restart-resume/`** — restart-and-resume helper for long-running sessions.
+- **`extensions/example-echo/`** — minimal reference extension implementing the v1 Extension API contract.
+
+See [`extensions/README.md`](extensions/README.md) for setup details.
+
+---
+
+## Models & seamless model swapping
+
+Mneme runs four model roles against one shared memory store:
+
+- **Chat** — answers you and calls tools. Any OpenAI-compatible model.
+- **Embedder** — turns text into vectors (**1024-dim** recommended; sets the similarity scale).
+- **Labeler** — tags topics on every turn (must be **non-thinking** so it doesn't stall saving).
+- **Decision (classifier)** — answers *typed* yes/no (`noul`), multiple-choice (`choice`), and rubric (`score`) questions with calibrated probabilities via OpenRouter's Decisions API (default `typesafe/jev-1.13`). Powers the harness judge, tool-safety gate, strategy routing, and **belief evolution supersession**. Also exposed to extensions at `POST /decide`.
+
+### Automatic provider & reasoning compatibility
+
+Swapping models works out of the box without hand-tuning payloads:
+
+- **Live `models.dev` metadata:** `proxy/mneme/models_dev.py` automatically fetches and caches `https://models.dev/api.json` (24-hour TTL) so provider base URLs, context limits, and reasoning capabilities stay current.
+- **Native reasoning defaults:** `sampling.reasoning_enabled` defaults to **auto** (unset), letting each provider/model use its native default unless you explicitly override `sampling.reasoning_enabled` or `sampling.reasoning_effort` in `mneme.yaml`.
+- **Mandatory-reasoning self-heal:** if an explicit disable flag hits a provider HTTP 400 on a model that mandates reasoning (e.g., `minimax/minimax-m4`, `glm`, `deepseek-pro`), Mneme automatically strips the flag, remembers that model at runtime, and retries once.
+- **Immutable-base model swaps & optional templates:** switching models or slots cleanly resets transient overrides back to base defaults; optional presets live in [`model_templates.yaml`](model_templates.yaml) (see [`docs/model-switching.md`](docs/model-switching.md)).
 
 ---
 
 ## Configuration
 
-Everything lives in one file — `~/mneme/chunks/instances/<port>/mneme.yaml` — plus a few
-env vars. Precedence: **env var > config file > default**. The proxy logs a `[CONFIG]`
-line at startup showing the final value of every setting.
+Everything lives in `~/mneme/chunks/instances/<port>/mneme.yaml` plus environment variables (**env var > config file > default**). Most settings **hot-reload** on the next request; startup-only settings (models, harness, tool enable flags) require a restart.
 
-Most settings **hot-reload** on the next request; the ones that can't (models, the
-harness, tool enablement) need a restart. An agent running inside Mneme can ask the live
-process directly with the `list_config_keys` and `describe_setting` tools, so it checks
-the config surface instead of coding a feature that already exists as a setting.
+Agents inside Mneme can inspect the live running config directly via `list_config_keys` and `describe_setting` so they check existing settings instead of duplicating behavior in code.
 
-### The settings that matter most
+### Key settings
 
 | Setting | Default | What it does |
 |---|---|---|
-| `backend.provider` | `openrouter` | which `providers:` entry to use — any models.dev provider resolves base URL + key automatically |
-| `providers.<name>.model` | *(blank)* | chat model |
-| `providers.<name>.embed_model` | `qwen/qwen3-embedding-8b` | embedding model — must be **1024-dim** |
-| `providers.<name>.label_model` | `meta-llama/llama-3.2-3b-instruct` | topic labeling — must be **non-thinking** |
-| `retrieval.inject_min_similarity` | `0.45` | **the main knob** — minimum similarity for a memory to be injected |
-| `storage.memory_enabled` | `true` | master switch — `false` disables all memory |
-| `storage.inject_enabled` | `true` | `false` = save-only (no auto-injection; saving + search still work) |
-| `harness.enabled` | `true` | the agent harness (runs) |
-| `runtime.hot_reload` | `true` | `false` = lock config and prompts until restart |
-| `agent.profile` | *(none)* | provisioning preset: `coding`, `research`, `conversational`, `story`, `ops` |
+| `backend.provider` | `openrouter` | Active provider — any `models.dev` provider resolves base URL + key automatically |
+| `providers.<name>.model` | *(blank)* | Chat model |
+| `providers.<name>.embed_model` | `qwen/qwen3-embedding-8b` | Embedding model (1024-dim) |
+| `providers.<name>.label_model` | `meta-llama/llama-3.2-3b-instruct` | Topic labeler (must be non-thinking) |
+| `sampling.reasoning_enabled` | *(auto)* | Leave unset for model default; set `1`/`0` or `sampling.reasoning_effort` to override |
+| `retrieval.inject_min_similarity` | `0.45` | Minimum similarity floor for memory injection (tune per embedder) |
+| `storage.memory_enabled` | `true` | Master switch for memory |
+| `storage.inject_enabled` | `true` | `false` = save & search only (no auto-injection) |
+| `tools.bash` / `tools.write` / `tools.edit_file` | per profile | Individual on/off flags for every tool |
+| `caps.chat_ui_max_messages` | `0` (unlimited) | Cap rendered DOM messages in `/chat` for smooth long sessions |
+| `harness.enabled` | `true` | Enable the durable agent harness |
+| `runtime.hot_reload` | `true` | `false` locks config and prompts until restart |
+| `agent.profile` | *(none)* | Provisioning preset: `coding`, `research`, `conversational`, `story`, `ops` |
 
-Full reference: [`mneme.yaml.example`](mneme.yaml.example) — every key, annotated.
+> **Tune `inject_min_similarity` per embedder:** every embedding model has its own similarity curve. Reference points: `qwen3-embedding-8b` ~`0.45`, `voyage-4-lite` ~`0.62`, `snowflake-arctic-embed2` ~`0.45`. Keep `strategy_min_similarity` below it.
 
-### Tune `inject_min_similarity` per embedder
-
-This is the one setting you must not copy blindly — every embedding model has its own
-similarity scale. Reference points: `qwen3-embedding-8b` noise ~0.39 → use ~0.45;
-`voyage-4-lite` → ~0.62; `snowflake-arctic-embed2` → ~0.45.
-`strategy_min_similarity` must stay below it.
+Full reference: [`mneme.yaml.example`](mneme.yaml.example).
 
 ### Agent profiles
 
-`agent.profile` picks a starting posture for an instance — it supplies **defaults only**,
-so anything you set explicitly in `mneme.yaml` wins:
+`agent.profile` sets a starting posture (defaults only — explicit settings in `mneme.yaml` always win):
 
-| Profile | Mode | Harness | Network | For |
+| Profile | Mode | Harness | Network | Best for |
 |---|---|---|---|---|
-| `coding` | coding | on | on | building and verifying things (the default posture) |
-| `research` | conversational | off | on | reading, fetching, citing — the deliverable is a report |
-| `conversational` | conversational | off | on | a chat instance, no coding priming |
-| `story` | conversational | off | off | long-form writing, no citation reflex |
-| `ops` | coding | on | on | operating and inspecting, no code authoring |
+| `coding` | coding | on | on | Building, editing, and verifying code |
+| `research` | conversational | off | on | Reading, fetching, citing reports |
+| `conversational` | conversational | off | on | General chat without coding priming |
+| `story` | conversational | off | off | Long-form writing without citation reflex |
+| `ops` | coding | on | on | Inspecting and operating systems |
 
-Set it at install time with `python3 scripts/mneme_setup.py --profile research`, or in
-`mneme.yaml`. It is resolved once at boot; switching it live changes the prompt but not
-the harness default.
-
----
-
-## Models
-
-Mneme runs four model roles against one shared memory store:
-
-- **Chat** — answers you. Any OpenAI-compatible model; pick for capability.
-- **Embedder** — turns text into vectors. Must be **1024-dim**; it also fixes the
-  similarity scale (see `inject_min_similarity` above).
-- **Labeler** — tags topics on every turn. Must be **non-thinking** (a thinking labeler
-  stalls the pipeline).
-- **Decision (classifier)** — answers *typed* yes/no / multiple-choice / rubric questions
-  with calibrated probabilities instead of generating text. Powers the harness judge, the
-  tool-safety gate, and routing.
-
-**Thinking models** (Gemma 3/4, etc.) are handled for you: reasoning is **off by
-default** (`think: false`), so the model answers directly. If a model hangs or times out,
-suspect the proxy's config before the model. Opt back in with `MNEME_REASONING_ENABLED=1`.
-
-**Model templates** package known-good settings (sampling, thinking mode, output caps,
-per-model overrides, optional corrected Modelfiles) — but they're **optional**. A model
-switch clears any active template and falls back to built-in defaults. See
-[`model_templates.yaml`](model_templates.yaml) and
-[docs/model-switching.md](docs/model-switching.md).
-
-### Decision models (classifier layer)
-
-A small **decision layer** runs *typed* decisions instead of ad-hoc LLM calls with
-PASS/FAIL regexes. Dedicated classifier models (the System One family — Jev,
-gpt-6-luna-decisions, …) do **not** generate text; they answer questions about a `state`
-and return **calibrated probabilities**:
-
-| Type | Question | Answer |
-|---|---|---|
-| `noul` | "Is this a bug report?" | yes/no probability (0.0–1.0) |
-| `choice` | "Which category?" | one option + a probability per option |
-| `score` | "Where on this rubric?" | probability-weighted position |
-
-Used for the **harness judge** (verification, plan approval, drift checks), the
-**tool-safety gate** before destructive actions, and **routing/grading** for the strategy
-layer. These call OpenRouter's Decisions API, not chat-completions — output tokens are
-free, a round-trip is ~130–160 ms. The default model is `typesafe/jev-1.13`; the key comes
-from `MNEME_DECISION_API_KEY` (falls back to `OPENROUTER_API_KEY`).
-
-Extensions use it without importing Mneme via **`POST /decide`**
-(`{state, questions, model?}` → calibrated answers).
-
-The **labeler** is deliberately *not* a decision model: memory labels are open-vocabulary
-*generation*, which a fixed option set can't produce.
+Set with `python3 scripts/mneme_setup.py --profile research` or in `mneme.yaml`.
 
 ---
 
 ## API
 
-Mneme speaks the OpenAI chat-completions API, so most clients work by changing the base URL.
+Mneme exposes an OpenAI-compatible API alongside memory, harness, and management endpoints:
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/v1/chat/completions` | OpenAI-compatible chat (memory, tools, grading all happen proxy-side) |
-| POST | `/search` | Direct memory retrieval without a generation |
-| GET | `/health` | `{"status": "ok", "backend": "<real chat model>", "model": "text-mneme:<N>k", "chunks": N}` |
-| GET | `/status` | chat / embedder / labeler connectivity (feeds the header status dots) |
-| GET | `/list`, `/detail/<chunk_id>` | Browse stored memory |
-| POST | `/memory/chunks/<id>/remove`, `/bad` | Curation — set the removed/bad flags (reversible) |
-| GET | `/memory/log` | Audit log of curation actions |
-| GET/POST | `/instructions` | Read/edit the injected prompts |
-| GET/POST/PUT/DELETE | `/conversations`, `/conversations/<id>` | Persistent chat history |
-| POST | `/runs`, GET `/runs`, `/runs/<id>` | Create / list / inspect agent runs |
-| GET/POST | `/jobs`, GET `/jobs/<id>` | Scheduled jobs (recurring or one-shot) |
-| POST | `/jobs/<id>/trigger`, `/enable`, `/disable`, `/delete` | Run a job now, re-enable, pause, delete |
-| GET | `/models`, `/v1/models` | List models |
-| GET | `/mcp/servers`, POST/DELETE `/mcp/servers[/<name>]` | MCP server management |
-| POST | `/shutdown` | Shut down this proxy |
+| POST | `/v1/chat/completions` | OpenAI-compatible chat (memory, tools, grading handled proxy-side) |
+| GET | `/v1/models`, `/models` | List available models |
+| POST | `/search` | Direct semantic/keyword memory search |
+| POST | `/decide` | Typed probabilistic decisions via the classifier layer |
+| GET | `/health`, `/status` | Health, active backend model, chunk counts, backend connectivity |
+| GET | `/list`, `/detail/<chunk_id>` | Browse stored memory chunks |
+| POST | `/memory/chunks/<id>/remove`, `/bad` | Reversible memory curation (logged at `GET /memory/log`) |
+| GET/POST | `/instructions` | Read or edit injected prompts |
+| GET/POST/PUT/DELETE | `/conversations`, `/conversations/<id>` | Persistent chat threads |
+| POST/GET | `/runs`, `/runs/<id>` | Create, list, and inspect harness runs |
+| GET/POST | `/jobs`, `/jobs/<id>` | Scheduled recurring or one-shot jobs |
+| GET/POST/DELETE | `/mcp/servers[/<name>]` | Hot-manage MCP servers |
+| POST | `/shutdown` | Gracefully stop the proxy |
 
-> **Note:** the `model` field in `/health` is `text-mneme:<N>k` — a fake
-> Hermes-compatibility id whose suffix is the context-window size in thousands of tokens
-> (e.g. `195k` ≈ 200k). It is not a real model; the model the proxy actually serves is the
-> `backend` field.
-
-The full endpoint list lives in [`AGENTS.md`](AGENTS.md).
+Full endpoint contract: [`docs/EXTENSION_API.md`](docs/EXTENSION_API.md) and [`AGENTS.md`](AGENTS.md).
 
 ---
 
 ## Security — read this first
 
-**Mneme is for local or otherwise trusted environments.** It's a tool proxy, not a
-hardened service. When enabled, it can expose capabilities equivalent to giving a model a
-shell on the host — `bash`, `write`, `read_file`, configured MCP servers, and
-model-directed tool use. **None of this is sandboxed.**
+**Mneme is for local or otherwise trusted environments.** When tools are enabled, a model can run `bash`, read/write/edit files, and call MCP servers on the host. **None of this is sandboxed.**
 
-**Auth is off until you create a user, and the proxy binds to `127.0.0.1` by default —
-keep both that way.** Multi-user auth comes from one static `mneme_users.yaml` (in
-`~/mneme/gateway/` by default) that both the proxy and the gateway enforce. On first use,
-opening the proxy redirects to a **create-account** page (username + password, no email);
-after that you sign in at `/login`. Scripts and agents authenticate with a user's token
-(`Authorization: Bearer <token>` or `?token=<token>`), or add users from the CLI with
-`python3 proxy/mneme/auth.py adduser`. Until a user exists, the API is open.
-
-For remote access, use an SSH tunnel (`mneme_connect.py` does this), a VPN, or the gateway
-(`proxy/gateway.py`), which fronts every instance on one port. Binding the proxy itself
-wider is a deliberate opt-out:
-
-```bash
-MNEME_BIND=0.0.0.0   # reachable from the network; starts with a warning
-```
-
-**Accounts: one admin, then as many users as you need.** The first account you create is
-the admin; only it can add or revoke other accounts (via `/users` or the CLI `deluser` /
-`resetpw`). Every account gets a `/tokens` page to mint, list, and revoke API tokens.
-Deleting an account revokes all of its tokens immediately. Account creation is
-localhost-only, so the first-run page can't be claimed by a remote client even if the port
-is later exposed.
-
-**Multiple proxies sharing a database.** Users are global (one `mneme_users.yaml`), but
-each proxy's memory DB is separate by default. If you point two proxies at the *same*
-`storage.db_path`, anyone who can authenticate to either can read and write that shared
-memory — the DB has no access control of its own. Keep one users file per shared DB, or
-keep the DBs separate.
-
-**Running a self-editing agent? Lock the config** so it can't rewrite its own instructions
-on a live proxy:
-
-```yaml
-runtime:
-  hot_reload: false
-```
-
-**What Mneme does *not* protect against:** memory is retrievable by anything that can
-reach the proxy, and the memory DB is a plain SQLite file. Don't put secrets in
-conversations you intend to archive. Provenance grading and the similarity floor reduce
-the risk of a bad memory being treated as fact — they aren't a security boundary.
-
----
-
-## Extensions, gateway, multiple instances
-
-- **Extensions** — separate programs that talk to the proxy over HTTP (never import it).
-  `extensions/` ships the `swarm` engine, a Pi coding-agent bridge, terminal/Telegram
-  gateways, `canvas`, `mind-inject`, and `restart-resume`. An optional `extension.yaml`
-  manifest makes an extension manageable from the `/extensions` page. See
-  [`extensions/README.md`](extensions/README.md).
-- **Gateway** — `proxy/gateway.py` is an optional reverse proxy that fronts every instance
-  on one port and enforces the same multi-user auth: a static `mneme_users.yaml`,
-  accepting a Bearer token, HTTP Basic, `?token=`, or a `mneme_token` cookie.
-- **Multiple instances** — several proxies can share one memory DB, each on its own port
-  with its own chat model. Rule: **same embedder everywhere** (vectors live in one
-  semantic space), and cross-machine sharing needs a real shared filesystem (NFSv4+).
-
----
-
-## Testing
-
-Deterministic tests — no live model or network. A scripted model stands in, against the
-real SQLite/FAISS paths:
-
-```bash
-python3 tests/test_tool_loop.py                    # tool loop, retrieval, provenance
-for t in tests/test_*.py; do python3 "$t"; done    # full suite (49 files, ~600 tests)
-```
+- **Keep auth and localhost binding tight:** the proxy binds to `127.0.0.1` by default, and auth is off until you create the first user. Opening the UI redirects to a localhost-only first-run account setup (admin username + password); after that, sign in at `/login` or authenticate scripts with `Authorization: Bearer <token>` (or `?token=`). Use `MNEME_BIND=0.0.0.0` only deliberately.
+- **Remote access:** use an SSH tunnel (`scripts/mneme_connect.py`), a VPN, or `proxy/gateway.py` (reverse proxy fronting multiple instances behind one `mneme_users.yaml`).
+- **Self-editing agents:** set `runtime.hot_reload: false` so an agent cannot modify its own live instructions or config.
+- **Shared databases:** if multiple proxies point at the same `storage.db_path`, keep the same embedder everywhere and understand that any user authorized on either proxy can read/write that shared SQLite memory store. Don't archive secrets in chat.
 
 ---
 
@@ -439,30 +338,20 @@ for t in tests/test_*.py; do python3 "$t"; done    # full suite (49 files, ~600 
 
 | Path | What it is |
 |---|---|
-| `proxy/` | The proxy — `mneme_proxy.py` + the `mneme/` modules (tools, curation, templates, models_dev, chat commands, auth, config introspection) |
-| `proxy/mneme/harness/` | The run engine, ledger, scheduler, skills, profiles, evolution |
-| `scripts/` | `install.sh`, `install_mac.sh`, `mneme` (start an instance), `mneme_setup.py` (wizard), `mneme_connect.py` (SSH tunnel), `create_instance.py`, `fetch_models_dev.sh` |
-| `extensions/` | HTTP clients: `swarm/`, `pi/`, `gateways/`, `canvas/`, `mind-inject/`, `restart-resume/` |
-| `docs/` | Harness guide/spec, agent architecture, model notes, provenance + strategy specs |
-| `tests/` | The deterministic suite |
-| `AGENTS.md` | Instructions *for AI coding agents* — give it to any agent you point at this repo |
-| `docs/AGENT_ARCHITECTURE.md` | Architecture reference written for agents: config surface, memory modes, harness, extensions |
-| `mneme.yaml.example` | Annotated reference config — every setting explained |
-| `model_templates.yaml` | Shipped model templates |
+| `proxy/` | `mneme_proxy.py`, `gateway.py`, static UI pages, and `mneme/` modules (tools, curation, decisions, models_dev, templates, auth, config introspection) |
+| `proxy/mneme/harness/` | Run engine, ICM project workspace manager, SQLite ledger, scheduler, skills, profiles, evolution |
+| `extensions/` | HTTP extensions: `canvas/`, `swarm/`, `browser/`, `gateways/`, `pi/`, `mind-inject/`, `restart-resume/`, `example-echo/` |
+| `skills/` | Shipped `SKILL.md` playbooks (including `browser-use`, `swarm-creation`, `proxy-delegation`, `skill-creator`, coding workflows) |
+| `scripts/` | `install.sh`, `install_mac.sh`, `mneme`, `mneme_setup.py`, `mneme_connect.py`, `create_instance.py` |
+| `docs/` | Extension API contract, harness user guide & spec, agent architecture reference, model switching notes |
+| `AGENTS.md` | Repo guide written specifically for AI coding agents |
+| `mneme.yaml.example` | Annotated configuration reference |
+| `model_templates.yaml` | Optional model presets |
 
 ---
 
-## Branch
+## Branch & License
 
-One branch: `main`. The full build — memory, provenance grading, the full toolset, the
-agent harness, and the experimental strategy layer — all live here. Subsystems that used
-to be gated behind separate branches are now plain config toggles:
+Everything lives on `main` — subsystems that used to be separate branches are plain config flags (`storage.memory_only: true`, `harness.enabled: false`).
 
-- `storage.memory_only: true` — turn off the experimental strategy layer
-- `harness.enabled: false` — disable the agent harness
-
----
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+Licensed under the **MIT License** — see [LICENSE](LICENSE).

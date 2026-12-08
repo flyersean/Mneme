@@ -2062,7 +2062,7 @@ def _settings_snapshot() -> Dict:
             "max_tokens": os.environ.get("MNEME_MAX_TOKENS", "(unset)"),
         },
         "thinking": {
-            "reasoning_enabled": os.environ.get("MNEME_REASONING_ENABLED", "0"),
+            "reasoning_enabled": os.environ.get("MNEME_REASONING_ENABLED", "(auto)"),
             "reasoning_effort": os.environ.get("MNEME_REASONING_EFFORT", "(unset)"),
             "per_model_reasoning": _model_cfg.get("reasoning", "(unset)"),
         },
@@ -2334,8 +2334,13 @@ _REASONING_STALE_FLOORS = (
 # mandatory") — instead a no_reasoning call is bounded with a small budget.
 _MANDATORY_REASONING_MODELS = ("glm-5.3", "glm-5", "glm-4.7", "glm-4.6",
                                "deepseek-v4-pro", "deepseek-pro",
+                               "minimax-m4",
                                "muse",  # meta/muse-spark-* mandates reasoning (OpenRouter 400s on disabled)
                                "glm")  # "glm" catches glm-latest / glm-5.3-flash / glm-5.x
+
+# Models discovered at runtime to mandate reasoning (via HTTP 400 self-heal),
+# so brand-new models not yet in models.dev never fail twice.
+_RUNTIME_MANDATORY_REASONING = set()
 
 # Reasoning budget applied to a mandatory-reasoning model when a call asks for
 # NO reasoning (no_reasoning=True) — e.g. the terse yes/no self-report in
@@ -4468,6 +4473,8 @@ def _model_mandates_reasoning(model) -> bool:
     providers (Routeway/Featherless) that models.dev does not index."""
     if not model or not isinstance(model, str):
         return False
+    if model.strip().lower() in _RUNTIME_MANDATORY_REASONING:
+        return True
     provider = os.environ.get("MNEME_PROVIDER", "openrouter")
     md = models_dev.mandates_reasoning(provider, model)
     if md is not None:
@@ -4848,13 +4855,45 @@ def _query_openrouter(msgs, opts, tools=None, format_schema=None,
     if r.status_code != 200:
         _err_body = ""
         try:
-            _err_body = r.text[:300]
+            _err_body = r.text[:400]
         except Exception:
             pass
-        print(f"  [GRIND-GUARD] OpenRouter HTTP {r.status_code} (non-200) — aborting: {_err_body[:200]}", flush=True)
-        return {"content": "", "thinking": "", "tool_calls": [], "eval_count": 0,
-                "done_reason": "error", "error_type": f"http_{r.status_code}",
-                "status_code": r.status_code, "retry_after": _parse_retry_after(r.headers)}
+        # Self-heal HTTP 400 caused by sending `reasoning: {enabled: false}` or
+        # `thinking: {type: disabled}` to a model whose endpoint mandates reasoning
+        # (e.g. a brand-new model not yet in models.dev). Cache it in memory,
+        # strip the disable flag, and retry once automatically.
+        _err_lo = _err_body.lower()
+        if (r.status_code == 400
+                and ("reasoning" in _err_lo or "thinking" in _err_lo)
+                and any(k in _err_lo for k in ("mandatory", "cannot be disabled", "required", "unsupported", "not supported"))):
+            _retried = False
+            if isinstance(payload.get("reasoning"), dict) and payload["reasoning"].get("enabled") is False:
+                payload["reasoning"].pop("enabled", None)
+                if not payload["reasoning"]:
+                    payload.pop("reasoning", None)
+                _retried = True
+            elif isinstance(payload.get("thinking"), dict) and payload["thinking"].get("type") == "disabled":
+                payload.pop("thinking", None)
+                _retried = True
+            if _retried:
+                _RUNTIME_MANDATORY_REASONING.add(str(_model).strip().lower())
+                print(f"  [SELF-HEAL] {_model} mandates reasoning (HTTP 400) — stripping disable flag and retrying once", flush=True)
+                try:
+                    r = requests.post(f"{OR_BASE_URL}/chat/completions", headers=_or_headers(),
+                                      json=payload, stream=True, timeout=(CONNECT_TIMEOUT, _stale))
+                    r.encoding = "utf-8"
+                except requests.exceptions.RequestException as e:
+                    print(f"  [GRIND-GUARD] OpenRouter retry failed ({type(e).__name__}: {e}) — aborting", flush=True)
+                    return {"content": "", "thinking": "", "tool_calls": [], "eval_count": 0, "done_reason": "timeout"}
+        if r.status_code != 200:
+            try:
+                _err_body = r.text[:300]
+            except Exception:
+                pass
+            print(f"  [GRIND-GUARD] OpenRouter HTTP {r.status_code} (non-200) — aborting: {_err_body[:200]}", flush=True)
+            return {"content": "", "thinking": "", "tool_calls": [], "eval_count": 0,
+                    "done_reason": "error", "error_type": f"http_{r.status_code}",
+                    "status_code": r.status_code, "retry_after": _parse_retry_after(r.headers)}
 
     content_parts = []
     # [LOOP-GUARD] state: recent content deltas for repetition detection
