@@ -137,6 +137,33 @@ Three design choices separate Mneme from "save the transcript and paste it back"
 
 ---
 
+## Built-in tools & shipped skills
+
+### Default tools (40 built-in)
+
+Every tool can be toggled individually in `mneme.yaml` (`tools.<name>: true|false`), and read-only tools execute in parallel. External MCP tools hot-add alongside these at runtime.
+
+| Category | Tools |
+|---|---|
+| **Memory & curation** | `search_memory`, `read_chunk`, `list_chunks`, `mneme_health`, `flag_bad_memory`, `clear_bad_memory_flag`, `remove_memory` *(curation tools depend on `curation.*` authority)* |
+| **Files, shell & clock** | `read_file`, `read_image`, `write`, `edit_file`, `bash`, `get_time` |
+| **Web research** | `web_search`, `fetch_url` *(with optional headless-browser JS rendering)* |
+| **Config & introspection** | `list_config_keys`, `describe_setting`, `describe_memory_format` |
+| **Harness & scheduling** | `start_run`, `inspect_run`, `pause_run`, `resume_run`, `retry_run`, `replan_run`, `note_run`, `cancel_run`, `delete_runs`, `schedule_job` |
+| **Skills management** | `search_skills`, `create_skill`, `edit_skill`, `delete_skill`, `restore_skill`, `export_skill` |
+| **Saved tool registry** | `list_tools`, `read_tool`, `save_tool` |
+| **Proxy & model control** | `delete_proxy`, `swap_model` *(opt-in)*, `swap_slot` *(opt-in)* |
+
+### Shipped skills (`skills/`, 19 playbooks)
+
+Skills are versioned `SKILL.md` procedures auto-injected when relevant to the current task:
+
+- **Mneme & automation (6):** `browser-use`, `proxy-delegation`, `swarm-creation`, `skill-creator`, `find-and-install-skills`, `youtube-transcript`
+- **Planning & orchestration (6):** `brainstorming`, `writing-plans`, `executing-plans`, `subagent-driven-development`, `dispatching-parallel-agents`, `writing-skills`
+- **Engineering & git discipline (7):** `systematic-debugging`, `test-driven-development`, `verification-before-completion`, `requesting-code-review`, `receiving-code-review`, `using-git-worktrees`, `finishing-a-development-branch`
+
+---
+
 ## The agent harness
 
 A **run** is a multi-step goal that outlives a single chat turn. The harness — not the model — owns its state: plans, tasks, steps, tool calls, artifacts, checkpoints, and an append-only event log live in `harness.db`. Each step only completes after the harness verifies it.
