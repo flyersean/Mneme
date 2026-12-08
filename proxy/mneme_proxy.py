@@ -1760,6 +1760,56 @@ def _persist_yolo(enabled: bool) -> bool:
         return False
 
 
+def _persist_tool_flag(flag_name: str, enabled: bool) -> bool:
+    """Persist `tools.<flag_name>: true|false` to mneme.yaml (preserving comments)."""
+    if not flag_name or not re.match(r"^[a-z0-9_]+$", flag_name):
+        return False
+    if not CONFIG_PATH or not os.path.isfile(CONFIG_PATH):
+        return False
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            text = f.read()
+        val = "true" if enabled else "false"
+        lines = text.splitlines()
+        out = []
+        in_tools = False
+        found_tools = False
+        replaced = False
+        key_re = re.compile(rf"^  {re.escape(flag_name)}\s*:")
+        for ln in lines:
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", ln):
+                if in_tools and not replaced:
+                    out.append(f"  {flag_name}: {val}")
+                    replaced = True
+                in_tools = bool(re.match(r"^tools\s*:\s*(?:#.*)?$", ln))
+                if in_tools:
+                    found_tools = True
+                out.append(ln)
+                continue
+            if in_tools and key_re.match(ln):
+                out.append(f"  {flag_name}: {val}")
+                replaced = True
+                continue
+            out.append(ln)
+        if in_tools and not replaced:
+            out.append(f"  {flag_name}: {val}")
+            replaced = True
+        if not found_tools:
+            if out and out[-1].strip():
+                out.append("")
+            out.append("tools:")
+            out.append(f"  {flag_name}: {val}")
+        new_text = "\n".join(out) + "\n"
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_text)
+        os.replace(tmp, CONFIG_PATH)
+        return True
+    except Exception as e:
+        print(f"  [TOOLS-CFG] persist {flag_name} failed: {type(e).__name__}: {e}", flush=True)
+        return False
+
+
 def _persist_model_scope(path: str) -> bool:
     """Persist `filesystem.model_scope` to the config file (2-space indent under
     `filesystem:`) so a scope change survives a restart. Targeted single-line
@@ -9830,7 +9880,8 @@ FAKE_CONTEXT   = max(int(os.environ.get("MNEME_CTX_TOKENS", "65536")), 65536)
 # ─── Flask Proxy ───────────────────────────────────────────────
 
 try:
-    from flask import Flask, request, jsonify, Response, stream_with_context
+    import mimetypes
+    from flask import Flask, request, jsonify, Response, stream_with_context, send_file, redirect
     from flask_cors import CORS
     FLASK_OK = True
 except ImportError:
@@ -10647,7 +10698,7 @@ if FLASK_OK:
     # ── Dashboard: single entry point linking out to every page ──
     _DASHBOARD_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "dashboard.html")
     _CHAT_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "chat.html")
-    _SWARMONITOR_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "swarmonitor.html")
+    _INSPECTOR_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "inspector.html")
     _HEALTH_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "health.html")
 
     def _serve_html(path, err_tag):
@@ -10666,9 +10717,13 @@ if FLASK_OK:
     def chat_ui():
         return _serve_html(_CHAT_HTML_PATH, "CHAT-UI")
 
+    @app.route("/inspector", methods=["GET"])
+    def inspector_ui():
+        return _serve_html(_INSPECTOR_HTML_PATH, "INSPECTOR-UI")
+
     @app.route("/swarmonitor", methods=["GET"])
     def swarmonitor_ui():
-        return _serve_html(_SWARMONITOR_HTML_PATH, "SWARMMONITOR-UI")
+        return redirect("/inspector", code=302)
 
     @app.route("/health/ui", methods=["GET"])
     def health_ui():
@@ -10816,7 +10871,7 @@ if FLASK_OK:
         except Exception as e:
             return _cors_response({"error": "strategies UI not found"}, status=404)
 
-    # ── Skill management (page; the REST API lives in the harness /skills routes) ──
+    # ── Skill & Tool management ──
     _SKILLS_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "skills.html")
 
     @app.route("/skills/ui", methods=["GET"])
@@ -10827,6 +10882,140 @@ if FLASK_OK:
         except Exception as e:
             print(f"  [SKILLS-UI][ERR] {str(e)[:100]}", flush=True)
             return _cors_response({"error": "skills UI not found"}, status=404)
+
+    @app.route("/tools/ui", methods=["GET"])
+    def tools_ui_redirect():
+        return redirect("/skills/ui?tab=tools", code=302)
+
+    @app.route("/tools", methods=["GET"])
+    def tools_list_api():
+        """Unified tool inventory: built-in proxy tools, DB-registered model tools,
+        unregistered session scripts in TOOLS_DIR, and connected MCP tools."""
+        try:
+            builtins = mntools.builtin_tool_catalog()
+            customs = mntools.list_saved_and_session_tools()
+            mcps = mntools.list_mcp_tools()
+            saved_n = sum(1 for x in customs if x.get("source") == "saved")
+            session_n = sum(1 for x in customs if x.get("source") == "session")
+            # Strip full script_source from the list payload to keep it fast;
+            # /tools/<name> returns the full source on demand.
+            slim_customs = []
+            for item in customs:
+                c = dict(item)
+                c.pop("script_source", None)
+                slim_customs.append(c)
+            all_tools = builtins + slim_customs + mcps
+            return _cors_response({
+                "tools": all_tools,
+                "counts": {
+                    "all": len(all_tools),
+                    "builtin": len(builtins),
+                    "saved": saved_n,
+                    "session": session_n,
+                    "mcp": len(mcps),
+                },
+                "tools_dir": mntools.TOOLS_DIR,
+                "yolo": os.environ.get("MNEME_YOLO", "0") == "1",
+            })
+        except Exception as e:
+            return _cors_response({"error": str(e)}, status=500)
+
+    @app.route("/tools", methods=["POST"])
+    def tools_create_api():
+        """Create or update a model/user tool script in TOOLS_DIR and register it."""
+        data = request.get_json(force=True, silent=True) or {}
+        name = (data.get("name") or "").strip()
+        description = (data.get("description") or "").strip()
+        problem_type = (data.get("problem_type") or "custom").strip()
+        script_source = data.get("script_source")
+        if script_source is None:
+            script_source = data.get("body") or ""
+        register = bool(data.get("register", True))
+        script_path = (data.get("script_path") or "").strip()
+        try:
+            item = mntools.upsert_custom_tool(
+                name=name,
+                description=description,
+                problem_type=problem_type,
+                script_source=str(script_source),
+                register=register,
+                script_path=script_path,
+            )
+            return _cors_response({"ok": True, "tool": item})
+        except ValueError as e:
+            return _cors_response({"error": str(e)}, status=400)
+        except Exception as e:
+            return _cors_response({"error": str(e)}, status=500)
+
+    @app.route("/tools/<path:name>", methods=["GET"])
+    def tools_detail_api(name):
+        source = (request.args.get("source") or "").strip()
+        item = mntools.get_tool_detail(name, source=source)
+        if not item:
+            return _cors_response({"error": f"tool not found: {name}"}, status=404)
+        return _cors_response({"tool": item})
+
+    @app.route("/tools/<path:name>/toggle", methods=["POST"])
+    def tools_toggle_api(name):
+        """Enable/disable a built-in tool (live env + mneme.yaml) or retire/activate
+        a DB-registered custom tool."""
+        data = request.get_json(force=True, silent=True) or {}
+        source = (data.get("source") or "").strip()
+        active = bool(data.get("active", True))
+        if source == "saved" or (not source and mntools.get_tool_detail(name, source="saved")):
+            ok = mntools.set_saved_tool_active(name, active)
+            if not ok:
+                return _cors_response({"error": f"saved tool not found: {name}"}, status=404)
+            return _cors_response({"ok": True, "tool": mntools.get_tool_detail(name, source="saved")})
+        # Built-in tool toggle
+        info = mntools.get_tool_detail(name, source="builtin")
+        if not info:
+            return _cors_response({"error": f"tool not found or not toggleable: {name}"}, status=404)
+        if not info.get("toggleable") or not info.get("flag_name"):
+            return _cors_response({"error": info.get("gate_note") or "This tool cannot be toggled here"}, status=400)
+        flag = info["flag_name"]
+        env_var = f"MNEME_TOOL_{flag.upper()}"
+        os.environ[env_var] = "1" if active else "0"
+        persisted = _persist_tool_flag(flag, active)
+        return _cors_response({
+            "ok": True,
+            "persisted": persisted,
+            "tool": mntools.get_tool_detail(name, source="builtin"),
+        })
+
+    @app.route("/tools/<path:name>/register", methods=["POST"])
+    def tools_register_api(name):
+        """Promote an unregistered session script in TOOLS_DIR into the DB tool registry."""
+        data = request.get_json(force=True, silent=True) or {}
+        detail = mntools.get_tool_detail(name, source="session")
+        if not detail:
+            return _cors_response({"error": f"session script not found: {name}"}, status=404)
+        reg_name = (data.get("name") or os.path.splitext(detail["name"])[0]).strip()
+        reg_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", reg_name).strip("_") or "custom_tool"
+        desc = (data.get("description") or detail.get("description") or reg_name).strip()
+        ptype = (data.get("problem_type") or "custom").strip()
+        try:
+            item = mntools.upsert_custom_tool(
+                name=reg_name,
+                description=desc,
+                problem_type=ptype,
+                script_source=detail.get("script_source") or "",
+                register=True,
+                script_path=detail.get("script_path") or "",
+            )
+            return _cors_response({"ok": True, "tool": item})
+        except Exception as e:
+            return _cors_response({"error": str(e)}, status=500)
+
+    @app.route("/tools/<path:name>", methods=["DELETE"])
+    def tools_delete_api(name):
+        source = (request.args.get("source") or "").strip()
+        if source in ("builtin", "mcp"):
+            return _cors_response({"error": f"cannot delete {source} tool"}, status=400)
+        ok = mntools.delete_custom_tool(name, source=source)
+        if not ok:
+            return _cors_response({"error": f"tool not found: {name}"}, status=404)
+        return _cors_response({"ok": True, "deleted": name})
 
     @app.route("/strategies", methods=["GET"])
     def strategies_list():
@@ -11917,6 +12106,75 @@ if FLASK_OK:
             "path": rel, "size": size,
             "in_model_scope": _within_any(target, _model_scope()),
             "content": content,
+        })
+
+    _FS_RAW_MAX = 50 * 1024 * 1024  # 50 MB cap for binary/media inspection
+
+    @app.route("/fs/raw", methods=["GET"])
+    def fs_raw():
+        """Stream a file inside filesystem.browser_root with its real MIME type
+        (used by the Inspector for images, PDFs, audio/video, and downloads)."""
+        root = _browser_root()
+        rel = request.args.get("path", "") or ""
+        if os.path.isabs(rel):
+            target = os.path.realpath(os.path.expanduser(rel))
+        else:
+            target = os.path.realpath(os.path.join(root, rel))
+        if not _within(target, root):
+            return _cors_response({"error": "outside browser scope"}, 403)
+        if not os.path.isfile(target):
+            return _cors_response({"error": "not a file"}, 404)
+        try:
+            size = os.path.getsize(target)
+        except OSError as ex:
+            return _cors_response({"error": str(ex)}, 500)
+        if size > _FS_RAW_MAX:
+            return _cors_response({"error": "file too large to preview", "size": size}, 413)
+        ctype, _ = mimetypes.guess_type(target)
+        if not ctype:
+            ext = os.path.splitext(target)[1].lower()
+            ctype = {
+                ".webp": "image/webp",
+                ".svg": "image/svg+xml",
+                ".pdf": "application/pdf",
+                ".ico": "image/x-icon",
+            }.get(ext, "application/octet-stream")
+        download = request.args.get("download") in ("1", "true", "yes")
+        resp = send_file(
+            target,
+            mimetype=ctype,
+            as_attachment=download,
+            download_name=os.path.basename(target) if download else None,
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+    @app.route("/fs/stat", methods=["GET"])
+    def fs_stat():
+        """Lightweight file metadata (size, mtime, mime) inside browser_root,
+        used by the Inspector to auto-reload images/PDFs only when modified."""
+        root = _browser_root()
+        rel = request.args.get("path", "") or ""
+        if os.path.isabs(rel):
+            target = os.path.realpath(os.path.expanduser(rel))
+        else:
+            target = os.path.realpath(os.path.join(root, rel))
+        if not _within(target, root):
+            return _cors_response({"error": "outside browser scope"}, 403)
+        if not os.path.isfile(target):
+            return _cors_response({"error": "not a file"}, 404)
+        try:
+            st = os.stat(target)
+        except OSError as ex:
+            return _cors_response({"error": str(ex)}, 500)
+        ctype, _ = mimetypes.guess_type(target)
+        return _cors_response({
+            "path": rel,
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+            "mime": ctype or "application/octet-stream",
+            "in_model_scope": _within_any(target, _model_scope()),
         })
 
 

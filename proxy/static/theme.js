@@ -79,8 +79,8 @@ document.addEventListener("DOMContentLoaded", function () {
     ["/", "Dashboard"], ["/health/ui", "Health"], ["/chat", "Chat"], ["/memory", "Memory"],
     ["/instructions", "Instructions"], ["/templates", "Templates"],
     ["/ollama", "Ollama"], ["/runs/ui", "Runs"], ["/strategies/ui", "Strategies"],
-    ["/skills/ui", "Skills"],
-    ["/extensions", "Extensions"], ["/swarmonitor", "Swarm Monitor"],
+    ["/skills/ui", "Skills & Tools"],
+    ["/extensions", "Extensions"], ["/inspector", "Inspector"],
     ["/secrets", "Secrets"], ["/tokens", "Tokens"], ["/users", "Users"]
   ];
   var ADMIN_ONLY = ["/users", "/secrets", "/tokens", "/providers"];
@@ -101,7 +101,10 @@ document.addEventListener("DOMContentLoaded", function () {
     function pins() {
       try {
         var p = JSON.parse(localStorage.getItem(PIN_KEY) || "null");
-        if (p && p.slice) return p.filter(function (x) { return linkFor(x); });
+        if (p && p.slice) {
+          p = p.map(function (x) { return x === "/swarmonitor" ? "/inspector" : x; });
+          return p.filter(function (x, idx) { return linkFor(x) && p.indexOf(x) === idx; });
+        }
       } catch (e) {}
       return DEFAULT_PINS.slice();
     }

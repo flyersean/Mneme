@@ -2379,3 +2379,390 @@ def inject_relevant_tools(query):
         lines.append(line)
         budget -= int(len(line.split()) * 1.3)
     return "\n".join(lines)
+
+
+# ─── Tool catalog & registry CRUD (used by the Skills & Tools UI + /tools API) ──
+
+_BUILTIN_TOOL_META = {
+    # name -> (category, flag_name_or_None, gate_note)
+    "search_memory":         ("memory",   "search_memory",   None),
+    "read_chunk":            ("memory",   "read_chunk",      None),
+    "list_chunks":           ("memory",   "list_chunks",     None),
+    "mneme_health":          ("memory",   "mneme_health",    None),
+    "flag_bad_memory":       ("curation", None,              "Controlled by curation.allow_model_propose / allow_model_retract"),
+    "clear_bad_memory_flag": ("curation", None,              "Controlled by curation.allow_model_propose / allow_model_retract"),
+    "remove_memory":         ("curation", None,              "Controlled by curation.allow_model_remove"),
+    "read_file":             ("files",    "read_file",       None),
+    "read_image":            ("files",    "read_image",      None),
+    "bash":                  ("files",    "bash",            None),
+    "write":                 ("files",    "write",           None),
+    "edit_file":             ("files",    "edit_file",       None),
+    "get_time":              ("files",    "get_time",        None),
+    "web_search":            ("web",      "web_search",      None),
+    "fetch_url":             ("web",      "fetch_url",       None),
+    "list_config_keys":      ("config",   "list_config_keys", None),
+    "describe_setting":      ("config",   "describe_setting", None),
+    "describe_memory_format":("config",   "describe_memory_format", None),
+    "inspect_run":           ("harness",  "inspect_run",     None),
+    "start_run":             ("harness",  "start_run",       None),
+    "resume_run":            ("harness",  "start_run",       "Grouped under tools.start_run"),
+    "replan_run":            ("harness",  "start_run",       "Grouped under tools.start_run"),
+    "note_run":              ("harness",  "start_run",       "Grouped under tools.start_run"),
+    "pause_run":             ("harness",  "start_run",       "Grouped under tools.start_run"),
+    "cancel_run":            ("harness",  "start_run",       "Grouped under tools.start_run"),
+    "retry_run":             ("harness",  "start_run",       "Grouped under tools.start_run"),
+    "schedule_job":          ("harness",  "schedule_job",    None),
+    "delete_runs":           ("harness",  "delete_runs",     None),
+    "search_skills":         ("skills",   "search_skills",   None),
+    "create_skill":          ("skills",   "create_skill",    None),
+    "edit_skill":            ("skills",   "edit_skill",      None),
+    "delete_skill":          ("skills",   "delete_skill",    None),
+    "export_skill":          ("skills",   "export_skill",    None),
+    "restore_skill":         ("skills",   "restore_skill",   None),
+    "list_tools":            ("registry", "list_tools",      None),
+    "read_tool":             ("registry", "read_tool",       None),
+    "save_tool":             ("registry", "save_tool",       None),
+    "delete_proxy":          ("proxy",    "delete_proxy",    None),
+    "swap_model":            ("proxy",    "swap_model",      "Opt-in (default off)"),
+    "swap_slot":             ("proxy",    "swap_slot",       "Opt-in (default off)"),
+}
+
+_ALL_BUILTIN_DEFS = (
+    list(READONLY_SERVER_TOOLS)
+    + [
+        NATIVE_BASH_TOOL, NATIVE_WRITE_TOOL, EDIT_FILE_TOOL, GET_TIME_TOOL,
+        START_RUN_TOOL, RESUME_RUN_TOOL, REPLAN_RUN_TOOL, NOTE_RUN_TOOL,
+        PAUSE_RUN_TOOL, CANCEL_RUN_TOOL, RETRY_RUN_TOOL,
+        SCHEDULE_JOB_TOOL, DELETE_RUNS_TOOL, DELETE_PROXY_TOOL,
+        SWAP_MODEL_TOOL, SWAP_SLOT_TOOL,
+        SAVE_TOOL_TOOL,
+        RETRACT_MEMORY_TOOL, RESTORE_MEMORY_TOOL, REMOVE_MEMORY_TOOL,
+    ]
+    + list(SKILL_WRITE_TOOLS)
+)
+
+_SESSION_SCRIPT_EXTS = {".py", ".sh", ".bash", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".awk"}
+
+
+def builtin_tool_catalog():
+    """All built-in proxy tools with current live enabled state and schema."""
+    active_names = {_tool_name(t) for t in assemble_tools([])}
+    readonly_names = {_tool_name(t) for t in READONLY_SERVER_TOOLS}
+    yolo = os.environ.get("MNEME_YOLO", "0") == "1"
+    seen = set()
+    out = []
+    for t in _ALL_BUILTIN_DEFS:
+        fn = t.get("function") or {}
+        name = fn.get("name", "")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        cat, flag_name, gate_note = _BUILTIN_TOOL_META.get(name, ("other", name, None))
+        is_readonly = name in readonly_names
+        yolo_locked = bool(yolo and is_readonly)
+        toggleable = bool(flag_name) and not yolo_locked
+        out.append({
+            "name": name,
+            "source": "builtin",
+            "category": cat,
+            "description": fn.get("description") or "",
+            "parameters": fn.get("parameters") or {},
+            "active": name in active_names,
+            "toggleable": toggleable,
+            "flag_name": flag_name,
+            "config_key": f"tools.{flag_name}" if flag_name else "",
+            "env_var": f"MNEME_TOOL_{flag_name.upper()}" if flag_name else "",
+            "gate_note": ("Forced on while runtime.yolo is enabled" if yolo_locked else (gate_note or "")),
+            "default_off": name in _DEFAULT_OFF_TOOLS,
+        })
+    return out
+
+
+def _is_session_script(path: str, filename: str) -> bool:
+    if not os.path.isfile(path) or filename.startswith("."):
+        return False
+    if filename in ("bash_output.log",):
+        return False
+    ext = os.path.splitext(filename)[1].lower()
+    if ext in _SESSION_SCRIPT_EXTS:
+        return True
+    # Extensionless executable script (e.g. a saved CLI helper)
+    if ext == "" and os.access(path, os.X_OK):
+        return True
+    return False
+
+
+def _read_script_preview(path: str, max_bytes: int = 200_000) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read(max_bytes)
+    except Exception:
+        return ""
+
+
+def _script_first_comment(source: str) -> str:
+    """Pull a short one-line summary from a script's docstring or top comment."""
+    if not source:
+        return ""
+    lines = source.splitlines()[:12]
+    for ln in lines:
+        s = ln.strip()
+        if not s or s.startswith("#!") or s.startswith("-*-"):
+            continue
+        if s.startswith("#"):
+            c = s.lstrip("#").strip()
+            if c:
+                return c[:160]
+        if s.startswith('"""') or s.startswith("'''"):
+            q = s[:3]
+            c = s[3:].split(q)[0].strip()
+            if c:
+                return c[:160]
+        if s.startswith("//"):
+            c = s.lstrip("/").strip()
+            if c:
+                return c[:160]
+        break
+    return ""
+
+
+def list_saved_and_session_tools():
+    """Return both DB-registered built tools and unregistered scripts in TOOLS_DIR."""
+    items = []
+    seen_names = set()
+    seen_paths = set()
+
+    if db is not None:
+        try:
+            rows = db.execute(
+                "SELECT tool_id, name, problem_type, description, script_path, script_source, "
+                "tested_at, success_count, retired, last_used_at FROM tools "
+                "ORDER BY retired ASC, name ASC"
+            ).fetchall()
+            for r in rows:
+                tool_id, name, ptype, desc, spath, src, tested_at, succ, retired, last_used = r
+                if not src and spath and os.path.isfile(spath):
+                    src = _read_script_preview(spath)
+                seen_names.add(name)
+                if spath:
+                    seen_paths.add(os.path.realpath(spath))
+                items.append({
+                    "tool_id": tool_id,
+                    "name": name,
+                    "source": "saved",
+                    "category": ptype or "custom",
+                    "problem_type": ptype or "custom",
+                    "description": desc or "",
+                    "script_path": spath or "",
+                    "script_source": src or "",
+                    "active": not bool(retired),
+                    "retired": bool(retired),
+                    "registered": True,
+                    "success_count": int(succ or 0),
+                    "tested_at": tested_at or "",
+                    "last_used_at": last_used or "",
+                })
+        except Exception:
+            pass
+
+    # Also surface session-built scripts in TOOLS_DIR not yet registered via save_tool.
+    if TOOLS_DIR and os.path.isdir(TOOLS_DIR):
+        try:
+            for e in sorted(os.scandir(TOOLS_DIR), key=lambda x: -x.stat().st_mtime if x.is_file() else 0):
+                if not e.is_file():
+                    continue
+                if not _is_session_script(e.path, e.name):
+                    continue
+                rp = os.path.realpath(e.path)
+                if rp in seen_paths or e.name in seen_names:
+                    continue
+                try:
+                    st = e.stat()
+                    mtime_iso = __import__("datetime").datetime.fromtimestamp(
+                        st.st_mtime, tz=__import__("datetime").timezone.utc
+                    ).isoformat()
+                    size = st.st_size
+                except OSError:
+                    mtime_iso = ""
+                    size = 0
+                src = _read_script_preview(e.path, max_bytes=4096)
+                summary = _script_first_comment(src) or f"Session script in {os.path.basename(TOOLS_DIR)}/ ({size} B)"
+                items.append({
+                    "tool_id": "",
+                    "name": e.name,
+                    "source": "session",
+                    "category": "session_script",
+                    "problem_type": "session_script",
+                    "description": summary,
+                    "script_path": e.path,
+                    "active": True,
+                    "retired": False,
+                    "registered": False,
+                    "success_count": 0,
+                    "tested_at": mtime_iso,
+                    "last_used_at": mtime_iso,
+                    "size": size,
+                })
+        except OSError:
+            pass
+    return items
+
+
+def list_mcp_tools():
+    """Return tools exposed by connected MCP servers."""
+    out = []
+    for entry in get_manager().tool_entries():
+        t = entry.get("tool") or {}
+        fn = t.get("function") or {}
+        name = fn.get("name", "")
+        if not name:
+            continue
+        out.append({
+            "name": name,
+            "source": "mcp",
+            "server": entry.get("server", ""),
+            "category": f"mcp:{entry.get('server', '')}",
+            "description": fn.get("description") or "",
+            "parameters": fn.get("parameters") or {},
+            "active": bool(entry.get("ready")),
+            "error": entry.get("error") or "",
+        })
+    return out
+
+
+def get_tool_detail(name: str, source: str = ""):
+    """Fetch full details for one tool (builtin, saved, session, or mcp)."""
+    name = (name or "").strip()
+    if not name:
+        return None
+    if source in ("", "saved"):
+        if db is not None:
+            try:
+                row = db.execute(
+                    "SELECT tool_id, name, problem_type, description, script_path, script_source, "
+                    "tested_at, success_count, retired, last_used_at FROM tools WHERE name=?",
+                    (name,),
+                ).fetchone()
+                if row:
+                    tool_id, rname, ptype, desc, spath, src, tested_at, succ, retired, last_used = row
+                    if not src and spath and os.path.isfile(spath):
+                        src = _read_script_preview(spath)
+                    return {
+                        "tool_id": tool_id,
+                        "name": rname,
+                        "source": "saved",
+                        "category": ptype or "custom",
+                        "problem_type": ptype or "custom",
+                        "description": desc or "",
+                        "script_path": spath or "",
+                        "script_source": src or "",
+                        "active": not bool(retired),
+                        "retired": bool(retired),
+                        "registered": True,
+                        "success_count": int(succ or 0),
+                        "tested_at": tested_at or "",
+                        "last_used_at": last_used or "",
+                    }
+            except Exception:
+                pass
+    if source in ("", "session"):
+        cand = os.path.realpath(os.path.join(TOOLS_DIR, os.path.basename(name)))
+        if _within(cand, TOOLS_DIR) and os.path.isfile(cand) and os.path.basename(cand) == name:
+            src = _read_script_preview(cand)
+            st = os.stat(cand)
+            mtime_iso = __import__("datetime").datetime.fromtimestamp(
+                st.st_mtime, tz=__import__("datetime").timezone.utc
+            ).isoformat()
+            return {
+                "tool_id": "",
+                "name": name,
+                "source": "session",
+                "category": "session_script",
+                "problem_type": "session_script",
+                "description": _script_first_comment(src) or f"Session script ({st.st_size} B)",
+                "script_path": cand,
+                "script_source": src,
+                "active": True,
+                "retired": False,
+                "registered": False,
+                "success_count": 0,
+                "tested_at": mtime_iso,
+                "last_used_at": mtime_iso,
+                "size": st.st_size,
+            }
+    if source in ("", "builtin"):
+        for item in builtin_tool_catalog():
+            if item["name"] == name:
+                return item
+    if source in ("", "mcp"):
+        for item in list_mcp_tools():
+            if item["name"] == name:
+                return item
+    return None
+
+
+def upsert_custom_tool(name: str, description: str, problem_type: str, script_source: str,
+                       register: bool = True, script_path: str = ""):
+    """Create or update a saved/session tool script in TOOLS_DIR and (optionally) DB."""
+    name = (name or "").strip()
+    if not name or not _re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$", name):
+        raise ValueError("Invalid tool name — use letters, digits, _, ., -")
+    os.makedirs(TOOLS_DIR, exist_ok=True)
+    if script_path and _within(script_path, TOOLS_DIR):
+        target = os.path.realpath(script_path)
+    else:
+        target = os.path.realpath(os.path.join(TOOLS_DIR, name))
+    if not _within(target, TOOLS_DIR):
+        raise ValueError("Script path must stay inside TOOLS_DIR")
+    with open(target, "w", encoding="utf-8") as f:
+        f.write(script_source or "")
+    if not register:
+        return get_tool_detail(os.path.basename(target), source="session")
+    if db is None:
+        raise RuntimeError("Tool registry database is not connected")
+    desc = (description or "").strip() or _script_first_comment(script_source or "") or name
+    ptype = (problem_type or "").strip() or "custom"
+    # Normalize DB name to snake_case-compatible or keep safe name
+    tid = save_tool(ptype, name, desc, target)
+    if not tid:
+        raise RuntimeError("Failed to persist tool to registry")
+    # Ensure reactivated if edited
+    db.execute("UPDATE tools SET retired=0 WHERE name=?", (name,))
+    db.commit()
+    return get_tool_detail(name, source="saved")
+
+
+def set_saved_tool_active(name: str, active: bool) -> bool:
+    """Activate (retired=0) or deactivate/retire (retired=1) a DB-registered tool."""
+    if db is None:
+        return False
+    cur = db.execute("UPDATE tools SET retired=? WHERE name=?", (0 if active else 1, name))
+    db.commit()
+    return cur.rowcount > 0
+
+
+def delete_custom_tool(name: str, source: str = "") -> bool:
+    """Delete a DB-registered tool and/or session script inside TOOLS_DIR."""
+    removed = False
+    script_paths = set()
+    if db is not None and source in ("", "saved"):
+        row = db.execute("SELECT script_path FROM tools WHERE name=?", (name,)).fetchone()
+        if row:
+            if row[0]:
+                script_paths.add(row[0])
+            db.execute("DELETE FROM tools WHERE name=?", (name,))
+            db.commit()
+            removed = True
+    # Also check canonical file inside TOOLS_DIR
+    cand = os.path.realpath(os.path.join(TOOLS_DIR, os.path.basename(name)))
+    if _within(cand, TOOLS_DIR) and os.path.basename(cand) == name and os.path.isfile(cand):
+        script_paths.add(cand)
+    for sp in script_paths:
+        try:
+            rp = os.path.realpath(sp)
+            if _within(rp, TOOLS_DIR) and os.path.isfile(rp):
+                os.remove(rp)
+                removed = True
+        except OSError:
+            pass
+    return removed

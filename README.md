@@ -116,7 +116,7 @@ Three design choices separate Mneme from "save the transcript and paste it back"
 | **MCP client** | Connect any stdio or HTTP MCP server; tools hot-add without restarting the proxy. |
 | **Provenance grading** | Grades model honesty rather than lucky guesses — citing real sources or admitting uncertainty passes; fabricated citations fail. |
 | **Vision** | Images pass through to vision-capable backends and are archived in memory alongside text. |
-| **Web UI** | Full browser interface (chat, dashboard, memory, prompts, runs, skills, strategies, extensions, templates, Ollama, tokens, users) with light/dark/custom themes. |
+| **Web UI** | Full browser interface (chat, dashboard, memory, prompts, runs, skills & tools, inspector, strategies, extensions, templates, Ollama, tokens, users) with light/dark/custom themes. |
 | **Extensions** | Separate HTTP services governed by a versioned Extension API contract — including the **Canvas IDE**, **Swarms**, **Browser automation**, Pi bridge, and gateways. |
 
 ### The web UI
@@ -127,8 +127,10 @@ Three design choices separate Mneme from "save the transcript and paste it back"
 | `/chat` | **Chat UI** — main workspace with live model badge, slash-commands, file browser, model switcher, and capped DOM history |
 | `/memory` | **Memory management** — search, filter, flag, and reversibly remove stored chunks |
 | `/instructions` | **Prompt editor** — inspect and edit every injected prompt inline |
-| `/runs` | **Agent harness** — runs, stages, events, skills, profiles, approvals, scheduled jobs |
-| `/strategies` | **Strategy layer** — inspect learned strategies from past sessions |
+| `/runs/ui` | **Agent harness** — runs, stages, events, skills, profiles, approvals, scheduled jobs |
+| `/skills/ui` | **Skills & Tools** — manage versioned skills plus a dedicated **Tools** tab covering built-in tools (live on/off toggles), model-saved registry tools, unregistered session scripts in `tools.dir`, and live MCP tools |
+| `/inspector` | **Inspector** — workspace file browser and tabbed artifact viewer/editor with live auto-reload, Markdown preview, inline image viewer (Fit/100%/SVG source), and embedded PDF viewer (`/swarmonitor` redirects here) |
+| `/strategies/ui` | **Strategy layer** — inspect learned strategies from past sessions |
 | `/extensions` | **Extensions** — discover, configure, start, and stop HTTP extensions |
 | `/templates` | **Model templates** — reusable sampling presets and Modelfiles |
 | `/ollama` | **Ollama** — browse and pull local models |

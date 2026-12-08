@@ -217,6 +217,20 @@ class MCPManager:
                     out.extend(srv.tools)
         return out
 
+    def tool_entries(self):
+        """Detailed per-tool entries including owning MCP server name and status."""
+        out = []
+        with self._lock:
+            for sname, srv in self._servers.items():
+                for t in srv.tools:
+                    out.append({
+                        "server": sname,
+                        "ready": srv.ready,
+                        "error": srv.error,
+                        "tool": t,
+                    })
+        return out
+
     def tool_names(self):
         return {t["function"]["name"] for t in self.tools()}
 

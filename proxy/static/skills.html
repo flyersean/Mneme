@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/static/theme.css">
 <script src="/static/theme.js"></script>
-<title>Mneme — Skill Management</title>
+<title>Mneme — Skills &amp; Tools</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -18,6 +18,27 @@
   header p { margin: 0; color: var(--muted); font-size: 13px; max-width: 900px; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
   main { max-width: 1180px; margin: 0 auto; padding: 20px 20px 80px; }
+
+  /* ── Top section tabs (Skills / Tools) ── */
+  .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 18px; }
+  .tab-btn {
+    border: 1px solid transparent; border-bottom: none; background: transparent;
+    color: var(--muted); border-radius: 8px 8px 0 0; padding: 9px 16px;
+    font-size: 14px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
+    margin-bottom: -1px;
+  }
+  .tab-btn:hover { color: var(--text); background: var(--panel); }
+  .tab-btn.active {
+    background: var(--card); color: var(--accent);
+    border-color: var(--border); border-bottom-color: var(--card);
+  }
+  .tab-pill {
+    font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+    background: var(--panel); border: 1px solid var(--border); color: var(--muted);
+  }
+  .tab-btn.active .tab-pill { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .pane { display: none; }
+  .pane.active { display: block; }
 
   .notice { background: var(--accent-soft); border: 1px solid var(--accent-soft); border-radius: 8px; padding: 12px 16px; font-size: 13px; color: var(--accent); margin-bottom: 18px; }
   .notice b { font-weight: 600; }
@@ -48,7 +69,7 @@
   button.danger:hover { background: var(--danger-soft); }
   button.ok { color: var(--ok); border-color: var(--ok); background: var(--panel); }
   button.ok:hover { background: var(--ok-soft); }
-  button:disabled { opacity: .5; cursor: default; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   button.tiny { padding: 4px 9px; font-size: 12px; }
 
   .resultbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
@@ -63,14 +84,15 @@
   tbody tr:last-child td { border-bottom: none; }
   tbody tr.inactive { opacity: .55; }
   tbody tr:hover { background: var(--panel); }
-  .sname { font-weight: 600; }
+  .sname { font-weight: 600; word-break: break-word; }
   .sver { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--muted); white-space: nowrap; }
   .sdesc { max-width: 420px; color: var(--fg); }
   .tags { display: flex; gap: 5px; flex-wrap: wrap; }
   .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); background: var(--panel); color: var(--fg); white-space: nowrap; }
-  .tag.src-file { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-  .tag.src-user { background: var(--panel); border-color: var(--border); }
-  .tag.src-model { background: var(--warn-soft); border-color: var(--amber-soft); color: var(--warn); }
+  .tag.src-file, .tag.src-builtin { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .tag.src-user, .tag.src-mcp { background: var(--panel); border-color: var(--border); }
+  .tag.src-model, .tag.src-saved { background: var(--warn-soft); border-color: var(--amber-soft); color: var(--warn); }
+  .tag.src-session { background: var(--panel); border-color: var(--accent); color: var(--fg); border-style: dashed; }
   .tag.active { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
   .tag.off { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
   .stats { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
@@ -82,21 +104,22 @@
   /* ── Drawer ── */
   .drawer-back { position: fixed; inset: 0; background: rgba(15,23,42,.35); display: none; z-index: 40; }
   .drawer-back.on { display: block; }
-  .drawer { position: fixed; top: 0; right: 0; height: 100%; width: min(720px, 94vw); background: var(--card); border-left: 1px solid var(--border); z-index: 41; transform: translateX(100%); transition: transform .18s ease; overflow-y: auto; }
+  .drawer { position: fixed; top: 0; right: 0; height: 100%; width: min(740px, 94vw); background: var(--card); border-left: 1px solid var(--border); z-index: 41; transform: translateX(100%); transition: transform .18s ease; overflow-y: auto; }
   .drawer.on { transform: translateX(0); }
-  .drawer-head { position: sticky; top: 0; background: var(--card); border-bottom: 1px solid var(--border); padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .drawer-head { position: sticky; top: 0; background: var(--card); border-bottom: 1px solid var(--border); padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; z-index: 2; }
   .drawer-body { padding: 16px 18px 60px; }
   .kv { display: grid; grid-template-columns: 150px 1fr; gap: 5px 12px; font-size: 13px; margin-bottom: 14px; }
   .kv dt { color: var(--muted); }
   .kv dd { margin: 0; word-break: break-word; }
   .sect { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; margin: 18px 0 8px; }
-  .bodypre { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; }
+  .bodypre { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow-y: auto; }
   .form label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; margin: 12px 0 4px; }
+  .form label.inline-chk { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--text); font-weight: 500; cursor: pointer; margin-top: 12px; }
   .form input[type=text], .form textarea {
     width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px;
     font-size: 13px; background: var(--panel); color: var(--text); font-family: inherit;
   }
-  .form textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; min-height: 220px; resize: vertical; }
+  .form textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; min-height: 240px; resize: vertical; }
   .form .hint { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
   .hist-row { border-left: 3px solid var(--border); padding: 5px 0 5px 10px; margin-bottom: 6px; font-size: 13px; }
 
@@ -108,91 +131,179 @@
 </head>
 <body>
 <header>
-  <h1>Skill Management <button class="intro-btn" type="button" onclick="toggleIntro('skills-intro')" title="Help" aria-label="Toggle help">?</button></h1>
+  <h1>Skills &amp; Tools <button class="intro-btn" type="button" onclick="toggleIntro('skills-intro')" title="Help" aria-label="Toggle help">?</button></h1>
   <div class="intro" id="skills-intro">
     <p>
-      Review, edit and manage Mneme skills. A skill is a named procedure injected
-      as-needed when it matches the current task (top-k by name/description/tags).
-      <b>Deactivate</b> keeps a skill but stops injecting it; <b>delete</b> removes it
-      entirely (from the registry and, for file-backed skills, from disk). <b>Create</b>
-      writes a new skill. Edits create a new version; old versions are kept and can be
-      restored.
+      Manage both <b>Skills</b> (reusable markdown procedures auto-injected when relevant) and
+      <b>Tools</b> (built-in proxy tools, model/user-saved tools in the tool registry, unregistered
+      session scripts in <code>tools.dir</code>, and connected MCP server tools). Toggle built-in
+      tools on/off, inspect schemas and source code, register session scripts into the persistent
+      tool registry, or create/edit/retire/delete custom tools.
     </p>
   </div>
 </header>
 <nav class="mneme-nav"></nav>
 
 <main>
-  <div class="notice">
-    <b>Two tiers.</b> The <code>skills/</code> directory is the default install (loaded
-    automatically). The optional library lives in <code>skill-library/</code> — install one
-    with <code>scripts/install-skill.sh &lt;name&gt;</code> to copy it into <code>skills/</code>.
-    Skills shown here are those currently in the registry (default + anything installed).
+  <div class="tabs" role="tablist">
+    <button type="button" class="tab-btn active" id="tab-skills" role="tab" aria-selected="true" data-tab="skills">
+      Skills <span class="tab-pill" id="pill-skills">—</span>
+    </button>
+    <button type="button" class="tab-btn" id="tab-tools" role="tab" aria-selected="false" data-tab="tools">
+      Tools <span class="tab-pill" id="pill-tools">—</span>
+    </button>
   </div>
+
   <div class="err" id="err"></div>
 
-  <div class="filters">
-    <div class="filters-bar">
-      <div class="f grow">
-        <input id="search" placeholder="Search skills (name, description, tags)…" autocomplete="off">
+  <!-- ════════════════════════ SKILLS PANE ════════════════════════ -->
+  <section class="pane active" id="pane-skills" role="tabpanel">
+    <div class="notice">
+      <b>Two tiers.</b> The <code>skills/</code> directory is the default install (loaded
+      automatically). The optional library lives in <code>skill-library/</code> — install one
+      with <code>scripts/install-skill.sh &lt;name&gt;</code> to copy it into <code>skills/</code>.
+      Skills shown here are those currently in the registry (default + anything installed).
+    </div>
+
+    <div class="filters">
+      <div class="filters-bar">
+        <div class="f grow">
+          <input id="search" placeholder="Search skills (name, description, tags)…" autocomplete="off">
+        </div>
+        <button class="primary" id="apply">Search</button>
+        <button type="button" class="filters-toggle" id="ftoggle" onclick="toggleFilters()">Filters ▾</button>
       </div>
-      <button class="primary" id="apply">Search</button>
-      <button type="button" class="filters-toggle" id="ftoggle" onclick="toggleFilters()">Filters ▾</button>
-    </div>
-    <div class="filters-extra" id="fextra">
-      <div class="frow">
-        <div class="f">
-          <label for="active">State</label>
-          <select id="active">
-            <option value="">All</option>
-            <option value="1">Active only</option>
-            <option value="0">Inactive only</option>
-          </select>
-        </div>
-        <div class="f">
-          <label for="source">Source</label>
-          <select id="source"><option value="">Any</option></select>
-        </div>
-        <div class="f">
-          <label for="order">Sort</label>
-          <select id="order">
-            <option value="name">Name</option>
-            <option value="version">Version</option>
-            <option value="uses">Most used</option>
-            <option value="successes">Most successful</option>
-          </select>
-        </div>
-        <div class="f">
-          <button id="clear">Clear</button>
+      <div class="filters-extra" id="fextra">
+        <div class="frow">
+          <div class="f">
+            <label for="active">State</label>
+            <select id="active">
+              <option value="">All</option>
+              <option value="1">Active only</option>
+              <option value="0">Inactive only</option>
+            </select>
+          </div>
+          <div class="f">
+            <label for="source">Source</label>
+            <select id="source"><option value="">Any</option></select>
+          </div>
+          <div class="f">
+            <label for="order">Sort</label>
+            <select id="order">
+              <option value="name">Name</option>
+              <option value="version">Version</option>
+              <option value="uses">Most used</option>
+              <option value="successes">Most successful</option>
+            </select>
+          </div>
+          <div class="f">
+            <button id="clear">Clear</button>
+          </div>
         </div>
       </div>
     </div>
-  </div>
 
-  <div class="resultbar">
-    <div class="count" id="count">—</div>
-    <div class="right">
-      <button class="primary" id="newbtn">New skill</button>
-      <button class="tiny" id="selall">Select all</button>
-      <button class="tiny" id="selnone">Clear selection</button>
+    <div class="resultbar">
+      <div class="count" id="count">—</div>
+      <div class="right">
+        <button class="primary" id="newbtn">New skill</button>
+        <button class="tiny" id="selall">Select all</button>
+        <button class="tiny" id="selnone">Clear selection</button>
+      </div>
     </div>
-  </div>
 
-  <div class="bulkbar" id="bulkbar">
-    <span id="bulkcount">0 selected</span>
-    <button class="danger" id="bulkoff">Deactivate selected</button>
-    <button class="danger" id="bulkdel">Delete selected</button>
-    <button id="bulkcancel">Cancel</button>
-  </div>
+    <div class="bulkbar" id="bulkbar">
+      <span id="bulkcount">0 selected</span>
+      <button class="danger" id="bulkoff">Deactivate selected</button>
+      <button class="danger" id="bulkdel">Delete selected</button>
+      <button id="bulkcancel">Cancel</button>
+    </div>
 
-  <div id="listwrap"></div>
+    <div id="listwrap"></div>
+  </section>
+
+  <!-- ════════════════════════ TOOLS PANE ════════════════════════ -->
+  <section class="pane" id="pane-tools" role="tabpanel">
+    <div class="notice" id="tnotice">
+      <b>Tool inventory.</b> Shows built-in proxy tools, model/user-saved tools in the persistent
+      registry (discoverable via <code>list_tools</code> / <code>read_tool</code>), session scripts in
+      <code id="tdir">tools/</code>, and live MCP server tools.
+    </div>
+
+    <div class="filters">
+      <div class="filters-bar">
+        <div class="f grow">
+          <input id="tsearch" placeholder="Search tools (name, description, category, server, path)…" autocomplete="off">
+        </div>
+        <button class="primary" id="tapply">Search</button>
+        <button type="button" class="filters-toggle" id="tftoggle" onclick="toggleToolFilters()">Filters ▾</button>
+      </div>
+      <div class="filters-extra" id="tfextra">
+        <div class="frow">
+          <div class="f">
+            <label for="tsource">Source</label>
+            <select id="tsource">
+              <option value="">All sources</option>
+              <option value="builtin">Built-in</option>
+              <option value="saved">Model / Saved registry</option>
+              <option value="session">Session scripts</option>
+              <option value="mcp">MCP servers</option>
+            </select>
+          </div>
+          <div class="f">
+            <label for="tactive">State</label>
+            <select id="tactive">
+              <option value="">All</option>
+              <option value="1">Active only</option>
+              <option value="0">Inactive / retired</option>
+            </select>
+          </div>
+          <div class="f">
+            <label for="tcat">Category</label>
+            <select id="tcat"><option value="">Any</option></select>
+          </div>
+          <div class="f">
+            <label for="torder">Sort</label>
+            <select id="torder">
+              <option value="source">Source, then name</option>
+              <option value="name">Name</option>
+              <option value="category">Category</option>
+              <option value="uses">Most used</option>
+            </select>
+          </div>
+          <div class="f">
+            <button id="tclear">Clear</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="resultbar">
+      <div class="count" id="tcount">—</div>
+      <div class="right">
+        <button class="primary" id="tnewbtn">New tool</button>
+        <button class="tiny" id="trefresh">Refresh</button>
+        <button class="tiny" id="tselall">Select custom</button>
+        <button class="tiny" id="tselnone">Clear selection</button>
+      </div>
+    </div>
+
+    <div class="bulkbar" id="tbulkbar">
+      <span id="tbulkcount">0 selected</span>
+      <button class="danger" id="tbulkoff">Retire selected</button>
+      <button class="danger" id="tbulkdel">Delete selected</button>
+      <button id="tbulkcancel">Cancel</button>
+    </div>
+
+    <div id="tlistwrap"></div>
+  </section>
 </main>
 
 <div class="drawer-back" id="back"></div>
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
-    <div><b id="dtitle">Skill</b><div id="dsub" style="color:var(--muted);font-size:12px"></div></div>
-    <div style="display:flex;gap:8px;" id="dheadacts"></div>
+    <div><b id="dtitle">Detail</b><div id="dsub" style="color:var(--muted);font-size:12px"></div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;" id="dheadacts"></div>
   </div>
   <div class="drawer-body" id="dbody"></div>
 </aside>
@@ -200,7 +311,20 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { skills: [], selected: new Set(), current: null, mode: "view" };
+const state = {
+  tab: "skills",
+  skills: [],
+  selected: new Set(),
+  current: null,
+  mode: "view",
+  drawerKind: "skill", // "skill" | "tool"
+  tools: [],
+  toolCounts: {},
+  toolsDir: "",
+  yolo: false,
+  tselected: new Set(), // keys: "<source>::<name>"
+  tcurrent: null,
+};
 
 function esc(s) {
   return String(s == null ? "" : s)
@@ -210,9 +334,15 @@ function esc(s) {
 function showErr(msg) { $("err").textContent = msg; $("err").classList.add("on"); }
 function clearErr() { $("err").classList.remove("on"); }
 function when(iso) {
-  if (!iso) return "";
+  if (!iso) return "—";
   const d = new Date(iso);
   return isNaN(d) ? iso : d.toLocaleString();
+}
+function fmtSize(n) {
+  if (n == null || n === "") return "";
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+  return (n / (1024 * 1024)).toFixed(1) + " MB";
 }
 async function api(url, opts) {
   const r = await fetch(url, opts);
@@ -223,11 +353,41 @@ async function api(url, opts) {
 }
 function srcKind(s) { return String(s || "").split(":")[0]; }
 
+// ── Top tab switching ───────────────────────────────────────────────────
+function switchTab(tab, pushUrl) {
+  tab = (tab === "tools") ? "tools" : "skills";
+  state.tab = tab;
+  clearErr();
+  closeDrawer();
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  $("pane-skills").classList.toggle("active", tab === "skills");
+  $("pane-tools").classList.toggle("active", tab === "tools");
+  if (pushUrl) {
+    try {
+      const u = new URL(location.href);
+      if (tab === "skills") u.searchParams.delete("tab");
+      else u.searchParams.set("tab", tab);
+      history.replaceState(null, "", u.toString());
+    } catch (e) {}
+  }
+  if (tab === "tools" && !state.tools.length) loadTools();
+}
+
+document.querySelectorAll(".tab-btn").forEach((b) => {
+  b.addEventListener("click", () => switchTab(b.dataset.tab, true));
+});
+
+// ══════════════════════════ SKILLS LOGIC ══════════════════════════
 async function loadAll() {
   clearErr();
   try {
     const d = await api("/skills?all=1");
     state.skills = d.skills || [];
+    $("pill-skills").textContent = String(state.skills.length);
     fillSources();
     $("count").textContent = state.skills.length + " skill(s) in registry";
     render(); updateBulk();
@@ -329,9 +489,10 @@ async function openDetail(name) {
   try {
     const d = await api("/skills/" + encodeURIComponent(name));
     const s = d.skill || {};
+    state.drawerKind = "skill";
     state.current = s; state.mode = "view";
     $("dtitle").textContent = s.name || name;
-    $("dsub").textContent = "version " + (s.version || 1) + " · " + (s.active ? "active" : "inactive");
+    $("dsub").textContent = "skill · version " + (s.version || 1) + " · " + (s.active ? "active" : "inactive");
     $("dheadacts").innerHTML =
       `<button class="primary" data-edit2="${esc(name)}">Edit</button>
        <button class="${s.active ? "danger" : "ok"}" data-active2="${esc(name)}" data-to="${s.active ? "0" : "1"}">${s.active ? "Deactivate" : "Activate"}</button>
@@ -372,6 +533,7 @@ function openForm(nameOrNull) {
   clearErr();
   const editing = nameOrNull != null;
   const s = editing ? (state.skills.find((x) => x.name === nameOrNull) || {}) : {};
+  state.drawerKind = "skill";
   state.mode = editing ? "edit" : "create";
   $("dtitle").textContent = editing ? ("Edit " + nameOrNull) : "New skill";
   $("dsub").textContent = editing ? "saves as a new version" : "creates a new skill";
@@ -390,11 +552,10 @@ function openForm(nameOrNull) {
       <textarea id="fbody"></textarea>
       <div class="hint">Only name + description are required. Body is loaded into the agent's context when the skill is injected.</div>
     </div>`;
-  // Load body as text (not innerHTML) to avoid escaping problems.
   if (editing) {
     api("/skills/" + encodeURIComponent(nameOrNull)).then((d) => {
       if (d.skill) $("fbody").value = d.skill.body || "";
-    }).catch((e) => { $("fbody").value = ""; });
+    }).catch(() => { $("fbody").value = ""; });
   } else {
     $("fbody").value = "";
   }
@@ -435,7 +596,7 @@ async function setActive(name, active) {
       body: JSON.stringify({ active: !!active }),
     });
     await loadAll();
-    if (state.mode === "view" && state.current && state.current.name === name) {
+    if (state.drawerKind === "skill" && state.mode === "view" && state.current && state.current.name === name) {
       openDetail(name);
     }
   } catch (e) {
@@ -470,13 +631,384 @@ async function restoreVersion(name, version) {
   }
 }
 
+// ══════════════════════════ TOOLS LOGIC ══════════════════════════
+function toolKey(t) { return (t.source || "") + "::" + (t.name || ""); }
+
+async function loadTools() {
+  clearErr();
+  try {
+    const d = await api("/tools");
+    state.tools = d.tools || [];
+    state.toolCounts = d.counts || {};
+    state.toolsDir = d.tools_dir || "";
+    state.yolo = !!d.yolo;
+    $("pill-tools").textContent = String(state.tools.length);
+    $("tdir").textContent = state.toolsDir || "tools/";
+    if (state.yolo) {
+      $("tnotice").innerHTML =
+        `<b>Tool inventory.</b> <code>runtime.yolo</code> is enabled (read-only built-in tools are forced on). ` +
+        `Model-saved and session scripts live in <code>${esc(state.toolsDir || "tools/")}</code>.`;
+    }
+    fillToolCats();
+    updateToolCount();
+    renderTools();
+    updateToolBulk();
+  } catch (e) {
+    showErr("Could not load tools: " + e.message);
+  }
+}
+
+function fillToolCats() {
+  const sel = $("tcat");
+  const cur = sel.value;
+  const cats = [...new Set(state.tools.map((t) => t.category).filter(Boolean))].sort();
+  sel.innerHTML = '<option value="">Any</option>';
+  cats.forEach((c) => {
+    const o = document.createElement("option");
+    o.value = c; o.textContent = c; sel.appendChild(o);
+  });
+  sel.value = cur;
+}
+
+function updateToolCount() {
+  const c = state.toolCounts || {};
+  const shown = filteredTools().length;
+  $("tcount").textContent =
+    `${shown} of ${state.tools.length} tool(s) · ` +
+    `${c.builtin || 0} built-in · ${c.saved || 0} saved · ${c.session || 0} session · ${c.mcp || 0} MCP`;
+}
+
+function filteredTools() {
+  const q = $("tsearch").value.trim().toLowerCase();
+  const src = $("tsource").value;
+  const act = $("tactive").value;
+  const cat = $("tcat").value;
+  const order = $("torder").value;
+  const srcRank = { saved: 0, session: 1, mcp: 2, builtin: 3 };
+  let list = state.tools.filter((t) => {
+    if (src && t.source !== src) return false;
+    if (act === "1" && !t.active) return false;
+    if (act === "0" && t.active) return false;
+    if (cat && t.category !== cat) return false;
+    if (q) {
+      const hay = [t.name, t.description, t.category, t.server, t.script_path, t.config_key].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if (order === "name") {
+    list.sort((a, b) => a.name.localeCompare(b.name));
+  } else if (order === "category") {
+    list.sort((a, b) => (a.category || "").localeCompare(b.category || "") || a.name.localeCompare(b.name));
+  } else if (order === "uses") {
+    list.sort((a, b) => (b.success_count || 0) - (a.success_count || 0) || a.name.localeCompare(b.name));
+  } else {
+    list.sort((a, b) => (srcRank[a.source] ?? 9) - (srcRank[b.source] ?? 9) || a.name.localeCompare(b.name));
+  }
+  return list;
+}
+
+function toolTagsHtml(t) {
+  const tags = [];
+  const label = t.source === "builtin" ? "built-in"
+    : (t.source === "saved" ? "model-saved"
+      : (t.source === "session" ? "session script" : "mcp"));
+  tags.push(`<span class="tag src-${esc(t.source)}">${label}</span>`);
+  if (t.source === "session") {
+    tags.push('<span class="tag">unregistered</span>');
+  } else {
+    tags.push(t.active ? '<span class="tag active">active</span>' : '<span class="tag off">inactive</span>');
+  }
+  if (t.category && t.category !== "session_script") {
+    tags.push(`<span class="tag">${esc(t.category)}</span>`);
+  }
+  if (t.default_off) tags.push('<span class="tag">opt-in</span>');
+  return tags.join(" ");
+}
+
+function toolMetaCell(t) {
+  if (t.source === "builtin") {
+    const flag = t.config_key ? `<code>${esc(t.config_key)}</code>` : (t.gate_note ? esc(t.gate_note) : "—");
+    return `<td class="stats">${flag}</td>`;
+  }
+  if (t.source === "saved") {
+    return `<td class="stats">${t.success_count || 0} ok<br>${esc(t.problem_type || "custom")}</td>`;
+  }
+  if (t.source === "session") {
+    return `<td class="stats">${esc(fmtSize(t.size))}<br>in tools/</td>`;
+  }
+  if (t.source === "mcp") {
+    return `<td class="stats">server: ${esc(t.server || "—")}</td>`;
+  }
+  return '<td class="stats">—</td>';
+}
+
+function toolRowActions(t) {
+  const n = esc(t.name);
+  const s = esc(t.source);
+  if (t.source === "builtin") {
+    const toggleBtn = t.toggleable
+      ? (t.active
+          ? `<button class="tiny" data-ttoggle="${n}" data-tsrc="builtin" data-to="0">Disable</button>`
+          : `<button class="tiny ok" data-ttoggle="${n}" data-tsrc="builtin" data-to="1">Enable</button>`)
+      : `<button class="tiny" disabled title="${esc(t.gate_note || "Controlled in config")}">Locked</button>`;
+    return `<button class="tiny" data-topen="${n}" data-tsrc="builtin">View</button>${toggleBtn}`;
+  }
+  if (t.source === "saved") {
+    return `<button class="tiny" data-topen="${n}" data-tsrc="saved">View</button>
+      <button class="tiny" data-tedit="${n}" data-tsrc="saved">Edit</button>
+      ${t.active
+        ? `<button class="tiny" data-ttoggle="${n}" data-tsrc="saved" data-to="0">Retire</button>`
+        : `<button class="tiny ok" data-ttoggle="${n}" data-tsrc="saved" data-to="1">Activate</button>`}
+      <button class="tiny danger" data-tdel="${n}" data-tsrc="saved">Delete</button>`;
+  }
+  if (t.source === "session") {
+    return `<button class="tiny" data-topen="${n}" data-tsrc="session">View</button>
+      <button class="tiny" data-tedit="${n}" data-tsrc="session">Edit</button>
+      <button class="tiny ok" data-treg="${n}">Register</button>
+      <button class="tiny danger" data-tdel="${n}" data-tsrc="session">Delete</button>`;
+  }
+  return `<button class="tiny" data-topen="${n}" data-tsrc="${s}">View</button>`;
+}
+
+function renderTools() {
+  const wrap = $("tlistwrap");
+  const list = filteredTools();
+  updateToolCount();
+  if (!list.length) {
+    wrap.innerHTML = '<div class="empty">No tools match these filters.</div>';
+    return;
+  }
+  const rows = list.map((t) => {
+    const custom = t.source === "saved" || t.source === "session";
+    const key = toolKey(t);
+    const on = state.tselected.has(key);
+    const sub = t.source === "mcp"
+      ? ("mcp:" + (t.server || ""))
+      : (t.source === "builtin" ? (t.category || "") : (t.script_path ? t.script_path.split("/").slice(-2).join("/") : ""));
+    return `
+      <tr class="${t.active ? "" : "inactive"}">
+        <td>${custom ? `<input type="checkbox" data-tsel="${esc(key)}" ${on ? "checked" : ""}>` : ""}</td>
+        <td>
+          <div class="sname">${esc(t.name)}</div>
+          <div class="sver">${esc(sub)}</div>
+        </td>
+        <td class="sdesc" title="${esc(t.description)}">${esc(String(t.description || "").slice(0, 170))}</td>
+        <td><div class="tags">${toolTagsHtml(t)}</div></td>
+        ${toolMetaCell(t)}
+        <td><div class="rowacts">${toolRowActions(t)}</div></td>
+      </tr>`;
+  }).join("");
+  wrap.innerHTML = `<table>
+    <thead><tr>
+      <th style="width:34px"></th><th>Tool</th><th>Description</th>
+      <th>Source / state</th><th>Config / stats</th><th>Actions</th>
+    </tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function updateToolBulk() {
+  const n = state.tselected.size;
+  $("tbulkbar").classList.toggle("on", n > 0);
+  $("tbulkcount").textContent = n + " selected";
+}
+
+async function openToolDetail(name, source) {
+  clearErr();
+  try {
+    const qs = source ? ("?source=" + encodeURIComponent(source)) : "";
+    const d = await api("/tools/" + encodeURIComponent(name) + qs);
+    const t = d.tool || {};
+    state.drawerKind = "tool";
+    state.tcurrent = t;
+    state.mode = "view";
+    $("dtitle").textContent = t.name || name;
+    $("dsub").textContent = (t.source || "tool") + " · " + (t.active ? "active" : "inactive");
+
+    let headActs = "";
+    if (t.source === "builtin") {
+      if (t.toggleable) {
+        headActs += `<button class="${t.active ? "danger" : "ok"}" data-ttoggle2="${esc(t.name)}" data-tsrc="builtin" data-to="${t.active ? "0" : "1"}">${t.active ? "Disable" : "Enable"}</button>`;
+      }
+    } else if (t.source === "saved") {
+      headActs += `<button class="primary" data-tedit2="${esc(t.name)}" data-tsrc="saved">Edit</button>`;
+      headActs += `<button class="${t.active ? "danger" : "ok"}" data-ttoggle2="${esc(t.name)}" data-tsrc="saved" data-to="${t.active ? "0" : "1"}">${t.active ? "Retire" : "Activate"}</button>`;
+      headActs += `<button class="danger" data-tdel2="${esc(t.name)}" data-tsrc="saved">Delete</button>`;
+    } else if (t.source === "session") {
+      headActs += `<button class="primary" data-tedit2="${esc(t.name)}" data-tsrc="session">Edit</button>`;
+      headActs += `<button class="ok" data-treg2="${esc(t.name)}">Register in DB</button>`;
+      headActs += `<button class="danger" data-tdel2="${esc(t.name)}" data-tsrc="session">Delete</button>`;
+    }
+    headActs += `<button id="dclose">Close</button>`;
+    $("dheadacts").innerHTML = headActs;
+
+    if (t.source === "builtin" || t.source === "mcp") {
+      const schemaStr = JSON.stringify(t.parameters || {}, null, 2);
+      $("dbody").innerHTML = `
+        <dl class="kv">
+          <dt>Source</dt><dd>${esc(t.source)}</dd>
+          <dt>Category</dt><dd>${esc(t.category || "—")}</dd>
+          <dt>State</dt><dd>${t.active ? "Active" : "Inactive"}</dd>
+          ${t.config_key ? `<dt>Config key</dt><dd><code>${esc(t.config_key)}</code> (<code>${esc(t.env_var)}</code>)</dd>` : ""}
+          ${t.server ? `<dt>MCP server</dt><dd>${esc(t.server)}</dd>` : ""}
+          ${t.gate_note ? `<dt>Note</dt><dd>${esc(t.gate_note)}</dd>` : ""}
+          ${t.error ? `<dt>Error</dt><dd style="color:var(--danger)">${esc(t.error)}</dd>` : ""}
+        </dl>
+        <div class="sect">Description</div>
+        <div class="bodypre">${esc(t.description || "(none)")}</div>
+        <div class="sect">Parameters Schema (JSON)</div>
+        <div class="bodypre">${esc(schemaStr)}</div>`;
+    } else {
+      $("dbody").innerHTML = `
+        <dl class="kv">
+          <dt>Source</dt><dd>${t.source === "saved" ? "Model / Saved tool registry" : "Session script (unregistered)"}</dd>
+          <dt>Tool ID</dt><dd><code>${esc(t.tool_id || "—")}</code></dd>
+          <dt>Problem type</dt><dd>${esc(t.problem_type || "custom")}</dd>
+          <dt>State</dt><dd>${t.source === "session" ? "On disk (not in registry)" : (t.active ? "Active" : "Retired")}</dd>
+          <dt>Script path</dt><dd><code>${esc(t.script_path || "—")}</code></dd>
+          <dt>Success count</dt><dd>${t.success_count || 0}</dd>
+          <dt>Last used / mtime</dt><dd>${esc(when(t.last_used_at || t.tested_at))}</dd>
+        </dl>
+        <div class="sect">Description</div>
+        <div class="bodypre">${esc(t.description || "(none)")}</div>
+        <div class="sect">Script Source</div>
+        <div class="bodypre">${esc(t.script_source || "(empty)")}</div>`;
+    }
+    $("back").classList.add("on");
+    $("drawer").classList.add("on");
+  } catch (e) {
+    showErr("Could not load tool: " + e.message);
+  }
+}
+
+async function openToolForm(nameOrNull, source) {
+  clearErr();
+  const editing = nameOrNull != null;
+  let t = {};
+  if (editing) {
+    try {
+      const qs = source ? ("?source=" + encodeURIComponent(source)) : "";
+      const d = await api("/tools/" + encodeURIComponent(nameOrNull) + qs);
+      t = d.tool || {};
+    } catch (e) {
+      showErr("Could not load tool for editing: " + e.message);
+      return;
+    }
+  }
+  state.drawerKind = "tool";
+  state.mode = editing ? "edit" : "create";
+  state.tcurrent = t;
+  $("dtitle").textContent = editing ? ("Edit tool: " + t.name) : "New tool";
+  $("dsub").textContent = editing ? (t.script_path || "custom tool") : ("saved into " + (state.toolsDir || "tools/"));
+  $("dheadacts").innerHTML = `<button class="primary" id="tfsave">Save</button><button id="dclose">Close</button>`;
+  const regChecked = editing ? (t.source === "saved") : true;
+  $("dbody").innerHTML = `
+    <div class="form">
+      <label for="tfname">Name (letters, digits, _ . -)</label>
+      <input type="text" id="tfname" ${editing ? "disabled" : ""} placeholder="fetch_weather.py or my_helper" value="${esc(t.name || "")}">
+      <label for="tfptype">Problem type / category</label>
+      <input type="text" id="tfptype" placeholder="custom, live_data, scraping, data_processing" value="${esc(t.problem_type || "custom")}">
+      <label for="tfdesc">Description (what the tool does and when to reuse it)</label>
+      <input type="text" id="tfdesc" value="${esc(t.description || "")}">
+      <label class="inline-chk">
+        <input type="checkbox" id="tfreg" ${regChecked ? "checked" : ""}>
+        Register in tool registry (discoverable via <code>list_tools</code> / <code>read_tool</code> and auto-injection)
+      </label>
+      <label for="tfsrc">Script source</label>
+      <textarea id="tfsrc" spellcheck="false"></textarea>
+      <div class="hint">Written inside <code>${esc(state.toolsDir || "tools/")}</code>. Registered tools are embedded for semantic tool retrieval.</div>
+    </div>`;
+  $("tfsrc").value = t.script_source || "#!/usr/bin/env python3\n";
+  $("back").classList.add("on");
+  $("drawer").classList.add("on");
+}
+
+async function saveToolForm() {
+  clearErr();
+  const name = $("tfname").value.trim();
+  const problem_type = $("tfptype").value.trim() || "custom";
+  const description = $("tfdesc").value.trim();
+  const register = $("tfreg").checked;
+  const script_source = $("tfsrc").value;
+  if (!name) { showErr("Tool name is required."); return; }
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(name)) {
+    showErr("Invalid tool name — use letters, digits, _, ., -."); return;
+  }
+  try {
+    await api("/tools", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        problem_type,
+        description,
+        register,
+        script_source,
+        script_path: (state.tcurrent && state.tcurrent.script_path) || "",
+      }),
+    });
+    closeDrawer();
+    await loadTools();
+  } catch (e) {
+    showErr("Save tool failed: " + e.message);
+  }
+}
+
+async function toggleTool(name, source, active) {
+  clearErr();
+  try {
+    await api("/tools/" + encodeURIComponent(name) + "/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source, active: !!active }),
+    });
+    await loadTools();
+    if (state.drawerKind === "tool" && state.mode === "view" && state.tcurrent && state.tcurrent.name === name) {
+      openToolDetail(name, source);
+    }
+  } catch (e) {
+    showErr("Toggle failed: " + e.message);
+  }
+}
+
+async function registerSessionTool(name) {
+  clearErr();
+  try {
+    const r = await api("/tools/" + encodeURIComponent(name) + "/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    await loadTools();
+    if (state.drawerKind === "tool" && state.mode === "view" && r.tool) {
+      openToolDetail(r.tool.name, "saved");
+    }
+  } catch (e) {
+    showErr("Register failed: " + e.message);
+  }
+}
+
+async function delTool(name, source, skipConfirm) {
+  clearErr();
+  if (!skipConfirm && !confirm(`Delete tool '${name}'? This removes it from the registry and deletes its script from tools/. This cannot be undone.`)) return;
+  try {
+    const qs = source ? ("?source=" + encodeURIComponent(source)) : "";
+    await api("/tools/" + encodeURIComponent(name) + qs, { method: "DELETE" });
+    state.tselected.delete(source + "::" + name);
+    closeDrawer();
+    await loadTools();
+  } catch (e) {
+    showErr("Delete tool failed: " + e.message);
+  }
+}
+
 function closeDrawer() {
   $("back").classList.remove("on");
   $("drawer").classList.remove("on");
   state.current = null;
+  state.tcurrent = null;
 }
 
-// ── wiring ──
+// ── Wiring: Skills ──────────────────────────────────────────────────────
 $("apply").addEventListener("click", render);
 $("search").addEventListener("keydown", (e) => { if (e.key === "Enter") render(); });
 $("active").addEventListener("change", render);
@@ -499,8 +1031,6 @@ $("bulkdel").addEventListener("click", async () => {
   for (const n of [...state.selected]) await delSkill(n);
   state.selected.clear();
 });
-$("back").addEventListener("click", closeDrawer);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
 
 $("listwrap").addEventListener("click", (e) => {
   const t = e.target;
@@ -518,15 +1048,81 @@ $("listwrap").addEventListener("change", (e) => {
   }
 });
 
-// Drawer action delegation (header buttons + history restore).
+// ── Wiring: Tools ───────────────────────────────────────────────────────
+$("tapply").addEventListener("click", renderTools);
+$("tsearch").addEventListener("keydown", (e) => { if (e.key === "Enter") renderTools(); });
+$("tsource").addEventListener("change", renderTools);
+$("tactive").addEventListener("change", renderTools);
+$("tcat").addEventListener("change", renderTools);
+$("torder").addEventListener("change", renderTools);
+$("tclear").addEventListener("click", () => {
+  $("tsearch").value = ""; $("tsource").value = ""; $("tactive").value = ""; $("tcat").value = ""; $("torder").value = "source";
+  renderTools();
+});
+$("tnewbtn").addEventListener("click", () => openToolForm(null, ""));
+$("trefresh").addEventListener("click", loadTools);
+$("tselall").addEventListener("click", () => {
+  filteredTools().forEach((t) => {
+    if (t.source === "saved" || t.source === "session") state.tselected.add(toolKey(t));
+  });
+  renderTools(); updateToolBulk();
+});
+$("tselnone").addEventListener("click", () => { state.tselected.clear(); renderTools(); updateToolBulk(); });
+$("tbulkcancel").addEventListener("click", () => { state.tselected.clear(); renderTools(); updateToolBulk(); });
+$("tbulkoff").addEventListener("click", async () => {
+  for (const k of [...state.tselected]) {
+    const [src, ...rest] = k.split("::");
+    const name = rest.join("::");
+    if (src === "saved") await toggleTool(name, "saved", false);
+  }
+  state.tselected.clear();
+  updateToolBulk();
+});
+$("tbulkdel").addEventListener("click", async () => {
+  if (!confirm("Delete " + state.tselected.size + " custom tool(s)? This cannot be undone.")) return;
+  for (const k of [...state.tselected]) {
+    const [src, ...rest] = k.split("::");
+    await delTool(rest.join("::"), src, true);
+  }
+  state.tselected.clear();
+  updateToolBulk();
+});
+
+$("tlistwrap").addEventListener("click", (e) => {
+  const t = e.target;
+  if (!t.dataset) return;
+  if (t.dataset.topen) openToolDetail(t.dataset.topen, t.dataset.tsrc);
+  else if (t.dataset.tedit) openToolForm(t.dataset.tedit, t.dataset.tsrc);
+  else if (t.dataset.ttoggle) toggleTool(t.dataset.ttoggle, t.dataset.tsrc, t.dataset.to === "1");
+  else if (t.dataset.treg) registerSessionTool(t.dataset.treg);
+  else if (t.dataset.tdel) delTool(t.dataset.tdel, t.dataset.tsrc, false);
+});
+$("tlistwrap").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.dataset && t.dataset.tsel) {
+    if (t.checked) state.tselected.add(t.dataset.tsel);
+    else state.tselected.delete(t.dataset.tsel);
+    updateToolBulk();
+  }
+});
+
+// ── Shared Drawer delegation ────────────────────────────────────────────
+$("back").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
 $("drawer").addEventListener("click", async (e) => {
   const t = e.target;
   if (t.id === "dclose") { closeDrawer(); return; }
   if (t.id === "fsave") { saveForm(); return; }
-  if (t.dataset && t.dataset.edit2) { openForm(t.dataset.edit2); return; }
-  if (t.dataset && t.dataset.active2) { setActive(t.dataset.active2, t.dataset.to === "1"); return; }
-  if (t.dataset && t.dataset.del2) { delSkill(t.dataset.del2); return; }
-  if (t.dataset && t.dataset.restore) { restoreVersion(t.dataset.restore, t.dataset.ver); return; }
+  if (t.id === "tfsave") { saveToolForm(); return; }
+  if (!t.dataset) return;
+  if (t.dataset.edit2) { openForm(t.dataset.edit2); return; }
+  if (t.dataset.active2) { setActive(t.dataset.active2, t.dataset.to === "1"); return; }
+  if (t.dataset.del2) { delSkill(t.dataset.del2); return; }
+  if (t.dataset.restore) { restoreVersion(t.dataset.restore, t.dataset.ver); return; }
+  if (t.dataset.tedit2) { openToolForm(t.dataset.tedit2, t.dataset.tsrc); return; }
+  if (t.dataset.ttoggle2) { toggleTool(t.dataset.ttoggle2, t.dataset.tsrc, t.dataset.to === "1"); return; }
+  if (t.dataset.treg2) { registerSessionTool(t.dataset.treg2); return; }
+  if (t.dataset.tdel2) { delTool(t.dataset.tdel2, t.dataset.tsrc, false); return; }
 });
 
 function toggleFilters() {
@@ -534,12 +1130,23 @@ function toggleFilters() {
   extra.classList.toggle("collapsed");
   $("ftoggle").textContent = extra.classList.contains("collapsed") ? "Filters ▸" : "Filters ▾";
 }
+function toggleToolFilters() {
+  const extra = $("tfextra");
+  extra.classList.toggle("collapsed");
+  $("tftoggle").textContent = extra.classList.contains("collapsed") ? "Filters ▸" : "Filters ▾";
+}
 if (window.innerWidth <= 720) {
   $("fextra").classList.add("collapsed");
   $("ftoggle").textContent = "Filters ▸";
+  $("tfextra").classList.add("collapsed");
+  $("tftoggle").textContent = "Filters ▸";
 }
 
+// Boot: load both counts, respect ?tab=tools
+const initTab = new URLSearchParams(location.search).get("tab") === "tools" ? "tools" : "skills";
 loadAll();
+loadTools();
+switchTab(initTab, false);
 </script>
 </body>
 </html>

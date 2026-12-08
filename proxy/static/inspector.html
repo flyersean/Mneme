@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/theme.css">
+<script src="/static/theme.js"></script>
+<title>Mneme — Inspector</title>
+<style>
+  * { box-sizing:border-box; }
+  html, body { height:100%; overflow:hidden; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--fg); background:var(--bg); display:flex; flex-direction:column; }
+  header { padding:16px 28px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; flex:0 0 auto; }
+  nav.mneme-nav { flex:0 0 auto; }
+  h1 { margin:0; font-size:20px; font-weight:650; }
+  main.inspector-main { display:flex; gap:16px; padding:18px 28px; max-width:1540px; width:100%; margin:0 auto; align-items:stretch; flex:1 1 0; min-height:0; overflow:hidden; }
+  button, a.btn { font:inherit; font-size:13px; padding:5px 12px; border:1px solid var(--line); border-radius:7px; background:var(--bg); color:var(--fg); cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; gap:5px; }
+  button:hover, a.btn:hover { border-color:var(--accent); }
+  button.primary { color:var(--accent); }
+  button.active-toggle { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); }
+  button.save { color:var(--green); }
+  button.save:hover { border-color:var(--green); }
+  button:disabled { opacity:.45; cursor:default; }
+  input[type="text"] { padding:7px 10px; border:1px solid var(--line); border-radius:7px; font:inherit; font-size:13px; background:var(--bg); color:var(--fg); }
+  input[type="text"]:focus { outline:none; border-color:var(--accent); }
+
+  /* ── Left: file browser panel ── */
+  .browser-panel { flex:0 0 330px; display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; min-height:0; }
+  .browser-head { display:flex; gap:6px; padding:10px; border-bottom:1px solid var(--line); }
+  .browser-head input { flex:1; min-width:0; }
+  .browser-tools { display:flex; gap:6px; padding:7px 10px; border-bottom:1px solid var(--line); align-items:center; flex-wrap:wrap; }
+  .browser-tools button { font-size:12px; padding:4px 9px; }
+  .tree-item .del { margin-left:6px; color:var(--muted); font-size:15px; line-height:1; cursor:pointer; flex:0 0 auto; opacity:0; transition:opacity .12s; }
+  .tree-item:hover .del { opacity:1; }
+  .tree-item .del:hover { color:var(--red); }
+  .browser-crumb { padding:8px 12px; border-bottom:1px solid var(--line); color:var(--muted); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; word-break:break-all; }
+  .tree { flex:1; min-height:0; overflow-y:auto; padding:6px; font-size:13px; }
+  .tree .empty { color:var(--muted); padding:10px 8px; font-size:13px; }
+  .tree-item { display:flex; align-items:center; gap:7px; padding:5px 8px; border-radius:6px; cursor:pointer; white-space:nowrap; }
+  .tree-item:hover { background:var(--accent-soft); }
+  .tree-item .icon { width:16px; text-align:center; flex:0 0 auto; color:var(--muted); font-size:12px; }
+  .tree-item.dir { color:var(--accent); }
+  .tree-item.file { color:var(--fg); }
+  .tree-item .name { overflow:hidden; text-overflow:ellipsis; }
+  .tree-item .kind-pill { font-size:10px; text-transform:uppercase; padding:0 5px; border-radius:4px; border:1px solid var(--line); color:var(--muted); flex:0 0 auto; }
+  .tree-item .kind-pill.img { color:var(--accent); border-color:var(--accent); }
+  .tree-item .kind-pill.pdf { color:var(--red); border-color:var(--red); }
+  .tree-item .size { color:var(--muted); font-size:11px; flex:0 0 auto; }
+  .tree-item .age { margin-left:auto; color:var(--muted); font-size:11px; flex:0 0 auto; }
+  .tree-item .scope { color:var(--green); font-size:11px; margin-left:4px; flex:0 0 auto; }
+
+  /* ── Right: viewer/editor panel ── */
+  .viewer-panel { flex:1; min-width:0; display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; min-height:0; }
+  .editor-toolbar { display:flex; align-items:center; gap:8px; padding:10px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .editor-toolbar label.check { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); cursor:pointer; }
+  .editor-toolbar label.check input { width:auto; }
+  .toolbar-group { display:inline-flex; align-items:center; gap:6px; }
+  .toolbar-group.hidden { display:none; }
+  .editor-status { margin-left:auto; font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:420px; }
+  .editor-status.ok { color:var(--green); }
+  .editor-status.err { color:var(--red); }
+  .tabbar { display:flex; gap:4px; padding:6px 8px 0; border-bottom:1px solid var(--line); overflow-x:auto; background:var(--bg); }
+  .tab { display:inline-flex; align-items:center; gap:7px; padding:6px 12px; border:1px solid var(--line); border-bottom:none; border-radius:7px 7px 0 0; font-size:13px; cursor:pointer; background:var(--bg); color:var(--fg); white-space:nowrap; }
+  .tab.active { background:var(--panel); color:var(--accent); }
+  .tab .tab-badge { font-size:10px; text-transform:uppercase; color:var(--muted); }
+  .tab .tabname { overflow:hidden; text-overflow:ellipsis; max-width:220px; }
+  .tab .close { color:var(--muted); font-size:15px; line-height:1; cursor:pointer; }
+  .tab .close:hover { color:var(--red); }
+  .editor-host { flex:1; min-height:0; overflow:hidden; padding:8px; display:flex; flex-direction:column; }
+  .editor-host .plain-editor { flex:1; min-height:0; }
+  .editor-empty { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:14px; border:1px dashed var(--line); border-radius:7px; text-align:center; padding:24px; }
+
+  /* ── Media & Markdown viewers ── */
+  .img-stage {
+    flex:1; min-height:0; overflow:auto; display:flex; align-items:center; justify-content:center;
+    border:1px solid var(--line); border-radius:7px; padding:16px;
+    background-image:
+      linear-gradient(45deg, rgba(128,128,128,.12) 25%, transparent 25%),
+      linear-gradient(-45deg, rgba(128,128,128,.12) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, rgba(128,128,128,.12) 75%),
+      linear-gradient(-45deg, transparent 75%, rgba(128,128,128,.12) 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    background-color: var(--bg);
+  }
+  .img-stage.actual { align-items:flex-start; justify-content:flex-start; }
+  .img-stage img { display:block; max-width:100%; max-height:100%; object-fit:contain; border-radius:4px; box-shadow:0 4px 18px rgba(0,0,0,.18); }
+  .img-stage.actual img { max-width:none; max-height:none; }
+  .pdf-wrap { flex:1; min-height:0; display:flex; flex-direction:column; border:1px solid var(--line); border-radius:7px; overflow:hidden; background:var(--bg); }
+  .pdf-frame { flex:1; width:100%; height:100%; border:none; background:#fff; }
+  .md-preview {
+    flex:1; min-height:0; overflow-y:auto; padding:18px 24px;
+    background:var(--bg); border:1px solid var(--line); border-radius:7px;
+    line-height:1.65; font-size:14px;
+  }
+  .md-preview h1, .md-preview h2, .md-preview h3, .md-preview h4 { margin:1.1em 0 .45em; line-height:1.3; }
+  .md-preview h1 { font-size:1.5em; border-bottom:1px solid var(--line); padding-bottom:6px; }
+  .md-preview h2 { font-size:1.25em; border-bottom:1px solid var(--line); padding-bottom:4px; }
+  .md-preview pre { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px; overflow-x:auto; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; }
+  .md-preview code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; background:var(--panel); padding:1px 4px; border-radius:4px; }
+  .md-preview pre code { background:none; padding:0; }
+  .md-preview blockquote { margin:10px 0; padding:4px 12px; border-left:3px solid var(--accent); color:var(--muted); }
+  .md-preview ul, .md-preview ol { padding-left:22px; }
+  .md-preview table { border-collapse:collapse; margin:10px 0; font-size:13px; }
+  .md-preview th, .md-preview td { border:1px solid var(--line); padding:6px 10px; text-align:left; }
+  .md-preview th { background:var(--panel); }
+  .md-preview img { max-width:100%; border-radius:4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mneme — Inspector</h1>
+</header>
+<nav class="mneme-nav"></nav>
+<main class="inspector-main">
+  <aside class="browser-panel">
+    <div class="browser-head">
+      <input type="text" id="pathInput" placeholder="Path (relative or absolute)…" spellcheck="false">
+      <button id="upBtn" title="Go up one directory">↑ Up</button>
+      <button id="browseBtn">Go</button>
+      <button id="termBtn" title="Open a system terminal in this folder">Terminal</button>
+    </div>
+    <div class="browser-tools">
+      <button id="newFolderBtn" title="Create a new folder in the current directory">New folder</button>
+      <button id="newFileBtn" title="Create a new file in the current directory">New file</button>
+    </div>
+    <div class="browser-crumb" id="browserCrumb">Loading…</div>
+    <label class="check" style="padding:4px 8px;font-size:12px;"><input type="checkbox" id="treeRefresh"> Tree auto-refresh</label>
+    <div class="tree" id="tree">
+      <div class="empty">Loading…</div>
+    </div>
+  </aside>
+  <section class="viewer-panel">
+    <div class="editor-toolbar">
+      <button id="refreshBtn" class="primary">Refresh</button>
+      <button id="saveBtn" class="save">Save</button>
+      <label class="check" id="wrapLabel"><input type="checkbox" id="wrapChk"> Word wrap</label>
+      <label class="check"><input type="checkbox" id="autoReload"> Auto-reload</label>
+
+      <span class="toolbar-group hidden" id="imgControls">
+        <button id="imgFitBtn" class="active-toggle" title="Fit image to pane">Fit</button>
+        <button id="imgActualBtn" title="Actual size (100%)">100%</button>
+        <button id="svgSourceBtn" class="hidden" title="Switch between image preview and SVG source">Source</button>
+      </span>
+
+      <span class="toolbar-group hidden" id="mdControls">
+        <button id="mdPreviewBtn" title="Toggle rendered Markdown preview">Preview</button>
+      </span>
+
+      <span class="toolbar-group hidden" id="rawControls">
+        <a id="openRawLink" class="btn" href="#" target="_blank" rel="noopener">Open in tab</a>
+        <a id="downloadLink" class="btn" href="#">Download</a>
+      </span>
+
+      <span class="editor-status" id="editorStatus"></span>
+    </div>
+    <div class="tabbar" id="tabbar"></div>
+    <div class="editor-host" id="editor">
+      <div class="editor-empty" id="editorEmpty">Open a file from the browser to inspect or edit it — supports text/code, Markdown preview, images, and PDFs.</div>
+    </div>
+  </section>
+</main>
+<script src="/static/vendor/plaineditor.js"></script>
+<script>
+/* Inspector — workspace file browser + tabbed text/Markdown/image/PDF viewer & editor. */
+
+(function () {
+  'use strict';
+
+  const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']);
+  const PDF_EXTS = new Set(['pdf']);
+  const MD_EXTS = new Set(['md', 'markdown']);
+
+  // ── State ──────────────────────────────────────────────────────────────
+  const tabs = [];          // { id, path, name, kind: 'text'|'image'|'pdf', content, size, mtime, dirty, viewMode, imgMode }
+  let activeTabId = null;
+  let cmEditor = null;
+  let wrapState = false;
+  let autoReloadTimer = null;
+  let lastReloaded = {};    // id -> last content (text) or mtime (binary)
+  let seq = 0;
+  let currentDir = '';
+
+  const $ = (id) => document.getElementById(id);
+  const treeEl = $('tree');
+  const crumbEl = $('browserCrumb');
+  const pathInput = $('pathInput');
+  const statusEl = $('editorStatus');
+  const editorHost = $('editor');
+  const tabbarEl = $('tabbar');
+
+  // ── Small helpers ──────────────────────────────────────────────────────
+  function setStatus(msg, cls) {
+    statusEl.textContent = msg || '';
+    statusEl.className = 'editor-status' + (cls ? ' ' + cls : '');
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  function extOf(path) {
+    const base = (path || '').split('/').pop() || '';
+    const idx = base.lastIndexOf('.');
+    return idx > 0 ? base.slice(idx + 1).toLowerCase() : '';
+  }
+
+  function kindOf(path) {
+    const ext = extOf(path);
+    if (IMAGE_EXTS.has(ext)) return 'image';
+    if (PDF_EXTS.has(ext)) return 'pdf';
+    return 'text';
+  }
+
+  function isMarkdown(path) { return MD_EXTS.has(extOf(path)); }
+  function isSvg(path) { return extOf(path) === 'svg'; }
+
+  function rawUrl(path, opts) {
+    let u = '/fs/raw?path=' + encodeURIComponent(path || '');
+    if (opts && opts.download) u += '&download=1';
+    if (opts && opts.bust) u += '&t=' + Date.now();
+    return u;
+  }
+
+  function fmtSize(n) {
+    if (n == null || isNaN(n)) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(1) + ' GB';
+  }
+
+  function fmtAge(mtime) {
+    if (mtime == null || !isFinite(mtime)) return '';
+    let diff = Math.floor(Date.now() / 1000) - mtime;
+    if (diff < 0) diff = 0;
+    if (diff < 60) return 'just now';
+    const m = Math.floor(diff / 60);
+    if (m < 60) return m + 'm ago';
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + 'h ago';
+    const d = Math.floor(h / 24);
+    if (d < 7) return d + 'd ago';
+    const w = Math.floor(d / 7);
+    if (w < 5) return w + 'w ago';
+    const mo = Math.floor(d / 30);
+    if (mo < 12) return mo + 'mo ago';
+    return Math.floor(d / 365) + 'y ago';
+  }
+
+  async function fetchJSON(url, opts) {
+    const r = await fetch(url, opts);
+    let j = null;
+    try { j = await r.json(); } catch (e) {}
+    if (!r.ok) {
+      const msg = (j && j.error) ? j.error : ('HTTP ' + r.status);
+      const err = new Error(msg);
+      err.status = r.status;
+      throw err;
+    }
+    return j;
+  }
+
+  // ── Lightweight safe Markdown renderer ─────────────────────────────────
+  function renderMarkdown(md) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+    let out = [];
+    let inCode = false;
+    let codeBuf = [];
+    let inUl = false;
+    let inOl = false;
+
+    function closeLists() {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      if (inOl) { out.push('</ol>'); inOl = false; }
+    }
+    function inline(s) {
+      let h = esc(s);
+      h = h.replace(/`([^`]+)`/g, '<code>$1</code>');
+      h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      h = h.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+      h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      return h;
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (ln.trim().startsWith('```')) {
+        closeLists();
+        if (!inCode) { inCode = true; codeBuf = []; }
+        else {
+          out.push('<pre><code>' + esc(codeBuf.join('\n')) + '</code></pre>');
+          inCode = false;
+        }
+        continue;
+      }
+      if (inCode) { codeBuf.push(ln); continue; }
+
+      const hm = ln.match(/^(#{1,4})\s+(.*)$/);
+      if (hm) {
+        closeLists();
+        const lvl = hm[1].length;
+        out.push('<h' + lvl + '>' + inline(hm[2]) + '</h' + lvl + '>');
+        continue;
+      }
+      if (/^---+$/.test(ln.trim()) || /^\*\*\*+$/.test(ln.trim())) {
+        closeLists();
+        out.push('<hr>');
+        continue;
+      }
+      if (ln.startsWith('> ')) {
+        closeLists();
+        out.push('<blockquote>' + inline(ln.slice(2)) + '</blockquote>');
+        continue;
+      }
+      const ulm = ln.match(/^\s*[-*+]\s+(.*)$/);
+      if (ulm) {
+        if (inOl) { out.push('</ol>'); inOl = false; }
+        if (!inUl) { out.push('<ul>'); inUl = true; }
+        out.push('<li>' + inline(ulm[1]) + '</li>');
+        continue;
+      }
+      const olm = ln.match(/^\s*\d+\.\s+(.*)$/);
+      if (olm) {
+        if (inUl) { out.push('</ul>'); inUl = false; }
+        if (!inOl) { out.push('<ol>'); inOl = true; }
+        out.push('<li>' + inline(olm[1]) + '</li>');
+        continue;
+      }
+      if (!ln.trim()) {
+        closeLists();
+        continue;
+      }
+      closeLists();
+      out.push('<p>' + inline(ln) + '</p>');
+    }
+    closeLists();
+    if (inCode) out.push('<pre><code>' + esc(codeBuf.join('\n')) + '</code></pre>');
+    return out.join('\n');
+  }
+
+  // ── Browser: list + render ─────────────────────────────────────────────
+  function renderTree(j) {
+    crumbEl.textContent = 'root: ' + (j.root || '') + (j.current ? '  ▸  ' + j.current : '');
+    const items = j.items || [];
+    if (!items.length) {
+      treeEl.innerHTML = '<div class="empty">(empty directory)</div>';
+      return;
+    }
+    const html = items.map((it) => {
+      const k = it.type === 'dir' ? 'dir' : kindOf(it.name);
+      const icon = it.type === 'dir' ? '▸' : (k === 'image' ? '▣' : (k === 'pdf' ? '▤' : '·'));
+      const cls = it.type === 'dir' ? 'dir' : 'file';
+      const badge = (k === 'image') ? '<span class="kind-pill img">img</span>'
+        : (k === 'pdf' ? '<span class="kind-pill pdf">pdf</span>' : '');
+      const scope = it.in_model_scope ? '<span class="scope" title="In model write scope">●</span>' : '';
+      const size = it.type === 'file' ? '<span class="size">' + esc(fmtSize(it.size)) + '</span>' : '';
+      const age = (it.mtime != null) ? '<span class="age" title="' + esc(new Date(it.mtime * 1000).toLocaleString()) + '">' + esc(fmtAge(it.mtime)) + '</span>' : '';
+      return '<div class="tree-item ' + cls + '" data-path="' + esc(it.path) + '" data-type="' + it.type + '">' +
+        '<span class="icon">' + icon + '</span>' +
+        '<span class="name">' + esc(it.name) + '</span>' + badge + scope + age + size +
+        '<span class="del" title="Delete" data-del="' + esc(it.path) + '">×</span>' +
+        '</div>';
+    }).join('');
+    treeEl.innerHTML = html;
+    treeEl.querySelectorAll('.tree-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const p = el.getAttribute('data-path');
+        const t = el.getAttribute('data-type');
+        if (t === 'dir') loadDir(p);
+        else openTab(p);
+      });
+    });
+    treeEl.querySelectorAll('.del').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deletePath(el.getAttribute('data-del'));
+      });
+    });
+  }
+
+  async function loadDir(path) {
+    treeEl.innerHTML = '<div class="empty">Loading…</div>';
+    pathInput.value = path || '';
+    pathInput.defaultValue = pathInput.value;
+    try {
+      const j = await fetchJSON('/fs/list?path=' + encodeURIComponent(path || ''));
+      renderTree(j);
+      currentDir = j.current || '';
+    } catch (e) {
+      treeEl.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+    }
+  }
+
+  // ── Toolbar visibility per active tab kind ─────────────────────────────
+  function syncToolbar(tab) {
+    const saveBtn = $('saveBtn');
+    const wrapLabel = $('wrapLabel');
+    const imgControls = $('imgControls');
+    const svgSourceBtn = $('svgSourceBtn');
+    const mdControls = $('mdControls');
+    const rawControls = $('rawControls');
+    const mdBtn = $('mdPreviewBtn');
+
+    if (!tab) {
+      saveBtn.style.display = '';
+      saveBtn.disabled = true;
+      wrapLabel.style.display = '';
+      imgControls.classList.add('hidden');
+      mdControls.classList.add('hidden');
+      rawControls.classList.add('hidden');
+      return;
+    }
+
+    const editingText = (tab.kind === 'text' && tab.viewMode !== 'md-preview')
+      || (tab.kind === 'image' && tab.viewMode === 'svg-source');
+
+    saveBtn.style.display = editingText ? '' : 'none';
+    saveBtn.disabled = !editingText;
+    wrapLabel.style.display = editingText ? '' : 'none';
+
+    const showImg = tab.kind === 'image';
+    imgControls.classList.toggle('hidden', !showImg);
+    if (showImg) {
+      $('imgFitBtn').classList.toggle('active-toggle', tab.imgMode !== 'actual' && tab.viewMode !== 'svg-source');
+      $('imgActualBtn').classList.toggle('active-toggle', tab.imgMode === 'actual' && tab.viewMode !== 'svg-source');
+      svgSourceBtn.classList.toggle('hidden', !isSvg(tab.path));
+      svgSourceBtn.classList.toggle('active-toggle', tab.viewMode === 'svg-source');
+      svgSourceBtn.textContent = tab.viewMode === 'svg-source' ? 'Preview' : 'Source';
+    }
+
+    const showMd = tab.kind === 'text' && isMarkdown(tab.path);
+    mdControls.classList.toggle('hidden', !showMd);
+    if (showMd) {
+      mdBtn.classList.toggle('active-toggle', tab.viewMode === 'md-preview');
+      mdBtn.textContent = tab.viewMode === 'md-preview' ? 'Edit' : 'Preview';
+    }
+
+    rawControls.classList.remove('hidden');
+    $('openRawLink').href = rawUrl(tab.path);
+    $('downloadLink').href = rawUrl(tab.path, { download: true });
+    $('downloadLink').setAttribute('download', tab.name);
+  }
+
+  // ── Tabs: open / close / switch ────────────────────────────────────────
+  function findTabByPath(path) {
+    return tabs.find((t) => t.path === path);
+  }
+
+  function saveActiveIntoState() {
+    if (activeTabId == null || !cmEditor) return;
+    const t = tabs.find((x) => x.id === activeTabId);
+    if (t) t.content = cmEditor.getValue();
+  }
+
+  function destroyEditor() {
+    if (cmEditor) {
+      try { cmEditor.destroy(); } catch (e) {}
+      cmEditor = null;
+    }
+  }
+
+  function renderTabbar() {
+    tabbarEl.innerHTML = tabs.map((t) => {
+      const active = t.id === activeTabId ? ' active' : '';
+      const dirty = t.dirty ? ' ●' : '';
+      const badge = t.kind === 'image' ? '<span class="tab-badge">img</span>'
+        : (t.kind === 'pdf' ? '<span class="tab-badge">pdf</span>' : '');
+      return '<div class="tab' + active + '" data-id="' + t.id + '">' +
+        badge +
+        '<span class="tabname">' + esc(t.name) + dirty + '</span>' +
+        '<span class="close" data-close="' + t.id + '" title="Close">×</span>' +
+        '</div>';
+    }).join('');
+    tabbarEl.querySelectorAll('.tab').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        if (e.target.getAttribute('data-close')) return;
+        activateTab(el.getAttribute('data-id'));
+      });
+    });
+    tabbarEl.querySelectorAll('.close').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeTab(el.getAttribute('data-close'));
+      });
+    });
+  }
+
+  function clearEditor() {
+    saveActiveIntoState();
+    destroyEditor();
+    editorHost.innerHTML = '<div class="editor-empty" id="editorEmpty">Open a file from the browser to inspect or edit it — supports text/code, Markdown preview, images, and PDFs.</div>';
+    syncToolbar(null);
+  }
+
+  function renderTextEditor(tab) {
+    destroyEditor();
+    editorHost.innerHTML = '<textarea id="cmTextarea"></textarea>';
+    const ta = document.getElementById('cmTextarea');
+    ta.value = tab.content || '';
+    ta.defaultValue = ta.value;
+    wrapState = $('wrapChk').checked;
+    cmEditor = PlainEditor.create(ta, { tabSize: 2, wrap: wrapState });
+    cmEditor.on('change', () => {
+      const t = tabs.find((x) => x.id === activeTabId);
+      if (t && !t.dirty) {
+        t.dirty = true;
+        renderTabbar();
+        setStatus(t.path + ' — unsaved changes', 'err');
+      }
+    });
+    cmEditor.refresh();
+  }
+
+  function renderTabView(tab) {
+    syncToolbar(tab);
+    if (tab.kind === 'image' && tab.viewMode !== 'svg-source') {
+      destroyEditor();
+      const cls = 'img-stage' + (tab.imgMode === 'actual' ? ' actual' : '');
+      const src = rawUrl(tab.path, { bust: true });
+      editorHost.innerHTML = '<div class="' + cls + '" id="imgStage"><img id="previewImg" alt="' + esc(tab.name) + '"></div>';
+      const img = document.getElementById('previewImg');
+      img.onload = () => {
+        tab.dims = img.naturalWidth + '×' + img.naturalHeight;
+        if (activeTabId === tab.id) {
+          setStatus(tab.path + ' — ' + tab.dims + ' · ' + fmtSize(tab.size));
+        }
+      };
+      img.onerror = () => {
+        if (activeTabId === tab.id) setStatus('Failed to load image: ' + tab.path, 'err');
+      };
+      img.src = src;
+      return;
+    }
+
+    if (tab.kind === 'pdf') {
+      destroyEditor();
+      const src = rawUrl(tab.path, { bust: true });
+      editorHost.innerHTML =
+        '<div class="pdf-wrap">' +
+        '<iframe class="pdf-frame" title="' + esc(tab.name) + '" src="' + esc(src) + '"></iframe>' +
+        '</div>';
+      setStatus(tab.path + ' — PDF · ' + fmtSize(tab.size));
+      return;
+    }
+
+    if (tab.kind === 'text' && tab.viewMode === 'md-preview') {
+      destroyEditor();
+      editorHost.innerHTML = '<div class="md-preview">' + renderMarkdown(tab.content || '') + '</div>';
+      setStatus(tab.path + ' — Markdown preview · ' + fmtSize(tab.size));
+      return;
+    }
+
+    renderTextEditor(tab);
+    if (tab.path && tab.dirty !== true) {
+      setStatus(tab.path + ' — ' + fmtSize(tab.size));
+    } else if (tab.path) {
+      setStatus(tab.path + ' — unsaved changes', 'err');
+    }
+  }
+
+  function activateTab(id) {
+    if (activeTabId === id) return;
+    saveActiveIntoState();
+    const t = tabs.find((x) => x.id === id);
+    if (!t) return;
+    activeTabId = id;
+    renderTabbar();
+    renderTabView(t);
+  }
+
+  async function openTab(path) {
+    const existing = findTabByPath(path);
+    if (existing) { activateTab(existing.id); return; }
+    saveActiveIntoState();
+    const kind = kindOf(path);
+    const name = (path || '').split('/').pop() || path || '(untitled)';
+    try {
+      setStatus('Opening ' + path + '…');
+      if (kind === 'image' || kind === 'pdf') {
+        const st = await fetchJSON('/fs/stat?path=' + encodeURIComponent(path));
+        const id = 't' + (++seq);
+        const tab = {
+          id, path, name, kind,
+          content: null,
+          size: st.size,
+          mtime: st.mtime,
+          dirty: false,
+          viewMode: kind,
+          imgMode: 'fit',
+        };
+        tabs.push(tab);
+        lastReloaded[id] = st.mtime;
+        activeTabId = id;
+        renderTabbar();
+        renderTabView(tab);
+      } else {
+        const j = await fetchJSON('/fs/read?path=' + encodeURIComponent(path));
+        const id = 't' + (++seq);
+        const tab = {
+          id, path, name, kind: 'text',
+          content: j.content || '',
+          size: j.size,
+          mtime: null,
+          dirty: false,
+          viewMode: 'edit',
+          imgMode: 'fit',
+        };
+        tabs.push(tab);
+        lastReloaded[id] = j.content || '';
+        activeTabId = id;
+        renderTabbar();
+        renderTabView(tab);
+      }
+    } catch (e) {
+      setStatus(e.message, 'err');
+      alert(e.message);
+    }
+  }
+
+  function closeTab(id) {
+    const idx = tabs.findIndex((x) => x.id === id);
+    if (idx < 0) return;
+    const closingActive = id === activeTabId;
+    tabs.splice(idx, 1);
+    delete lastReloaded[id];
+    if (!tabs.length) {
+      activeTabId = null;
+      clearEditor();
+      renderTabbar();
+      setStatus('');
+      return;
+    }
+    if (closingActive) {
+      const next = tabs[Math.min(idx, tabs.length - 1)];
+      activeTabId = null;
+      activateTab(next.id);
+    } else {
+      renderTabbar();
+    }
+  }
+
+  // ── Read / save / refresh handlers ─────────────────────────────────────
+  async function refreshActive() {
+    if (activeTabId == null) return;
+    const t = tabs.find((x) => x.id === activeTabId);
+    if (!t) return;
+    if (t.dirty) {
+      if (!confirm('This tab has unsaved changes. Reload from disk anyway?')) return;
+    }
+    try {
+      setStatus('Refreshing ' + t.path + '…');
+      if (t.kind === 'image' && t.viewMode !== 'svg-source') {
+        const st = await fetchJSON('/fs/stat?path=' + encodeURIComponent(t.path));
+        t.size = st.size;
+        t.mtime = st.mtime;
+        lastReloaded[t.id] = st.mtime;
+        renderTabView(t);
+        return;
+      }
+      if (t.kind === 'pdf') {
+        const st = await fetchJSON('/fs/stat?path=' + encodeURIComponent(t.path));
+        t.size = st.size;
+        t.mtime = st.mtime;
+        lastReloaded[t.id] = st.mtime;
+        renderTabView(t);
+        return;
+      }
+      const j = await fetchJSON('/fs/read?path=' + encodeURIComponent(t.path));
+      t.content = j.content || '';
+      t.size = j.size;
+      t.dirty = false;
+      lastReloaded[t.id] = t.content;
+      renderTabbar();
+      if (t.viewMode === 'md-preview') {
+        renderTabView(t);
+      } else if (cmEditor) {
+        cmEditor.setValue(t.content);
+        setStatus(t.path + ' — ' + fmtSize(j.size));
+      }
+    } catch (e) {
+      setStatus(e.message, 'err');
+    }
+  }
+
+  async function saveActive() {
+    if (activeTabId == null || !cmEditor) return;
+    const t = tabs.find((x) => x.id === activeTabId);
+    if (!t) return;
+    const content = cmEditor.getValue();
+    setStatus('Saving ' + t.path + '…');
+    try {
+      const j = await fetchJSON('/fs/write', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: t.path, content })
+      });
+      t.content = content;
+      t.dirty = false;
+      t.size = j.size;
+      lastReloaded[t.id] = content;
+      renderTabbar();
+      setStatus('Saved ' + t.path + ' — ' + fmtSize(j.size) + ' ✓', 'ok');
+    } catch (e) {
+      setStatus(e.message, 'err');
+      alert(e.message);
+    }
+  }
+
+  // ── View mode toggles (Image fit/100%, SVG source, Markdown preview) ──
+  $('imgFitBtn').addEventListener('click', () => {
+    const t = tabs.find((x) => x.id === activeTabId);
+    if (!t || t.kind !== 'image') return;
+    saveActiveIntoState();
+    t.viewMode = 'image';
+    t.imgMode = 'fit';
+    renderTabView(t);
+  });
+  $('imgActualBtn').addEventListener('click', () => {
+    const t = tabs.find((x) => x.id === activeTabId);
+    if (!t || t.kind !== 'image') return;
+    saveActiveIntoState();
+    t.viewMode = 'image';
+    t.imgMode = 'actual';
+    renderTabView(t);
+  });
+  $('svgSourceBtn').addEventListener('click', async () => {
+    const t = tabs.find((x) => x.id === activeTabId);
+    if (!t || !isSvg(t.path)) return;
+    if (t.viewMode === 'svg-source') {
+      saveActiveIntoState();
+      t.viewMode = 'image';
+      renderTabView(t);
+    } else {
+      try {
+        if (t.content == null) {
+          const j = await fetchJSON('/fs/read?path=' + encodeURIComponent(t.path));
+          t.content = j.content || '';
+          t.size = j.size;
+        }
+        t.viewMode = 'svg-source';
+        renderTabView(t);
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    }
+  });
+  $('mdPreviewBtn').addEventListener('click', () => {
+    const t = tabs.find((x) => x.id === activeTabId);
+    if (!t || !isMarkdown(t.path)) return;
+    if (t.viewMode === 'md-preview') {
+      t.viewMode = 'edit';
+    } else {
+      saveActiveIntoState();
+      t.viewMode = 'md-preview';
+    }
+    renderTabView(t);
+  });
+
+  // ── Auto-reload (works for text, Markdown, images, and PDFs) ───────────
+  function startAutoReload() {
+    if (autoReloadTimer) return;
+    autoReloadTimer = setInterval(autoReloadTick, 3000);
+  }
+
+  async function autoReloadTick() {
+    if (!$('autoReload').checked) return;
+    if (activeTabId == null) return;
+    const t = tabs.find((x) => x.id === activeTabId);
+    if (!t || !t.path || t.dirty) return;
+    try {
+      if ((t.kind === 'image' && t.viewMode !== 'svg-source') || t.kind === 'pdf') {
+        const st = await fetchJSON('/fs/stat?path=' + encodeURIComponent(t.path));
+        if (st.mtime !== lastReloaded[t.id]) {
+          lastReloaded[t.id] = st.mtime;
+          t.mtime = st.mtime;
+          t.size = st.size;
+          renderTabView(t);
+          setStatus('Auto-reloaded ' + t.path + ' — ' + fmtSize(st.size), 'ok');
+        }
+        return;
+      }
+      const j = await fetchJSON('/fs/read?path=' + encodeURIComponent(t.path));
+      const incoming = j.content || '';
+      if (incoming !== lastReloaded[t.id]) {
+        lastReloaded[t.id] = incoming;
+        t.content = incoming;
+        t.size = j.size;
+        if (t.viewMode === 'md-preview') renderTabView(t);
+        else if (cmEditor) cmEditor.setValue(incoming);
+        setStatus('Auto-reloaded ' + t.path + ' — ' + fmtSize(j.size), 'ok');
+      }
+    } catch (e) {
+      // transient failure — retry next tick
+    }
+  }
+
+  // ── Navigation / filesystem actions ────────────────────────────────────
+  function goUp() {
+    const c = currentDir || '.';
+    if (c === '.' || c === '' || c === '/') { loadDir(''); return; }
+    const parts = c.split('/').filter(Boolean);
+    parts.pop();
+    loadDir(parts.join('/'));
+  }
+
+  function goPath() {
+    loadDir(pathInput.value.trim());
+  }
+
+  async function openTerminalHere() {
+    setStatus('Opening terminal…');
+    try {
+      const base = curBase();
+      const r = await fetchJSON('/fs/terminal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: base })
+      });
+      setStatus('System terminal opened @ ' + (r.cwd || base || '~'), 'ok');
+    } catch (e) {
+      setStatus(e.message, 'err');
+      alert(e.message);
+    }
+  }
+
+  function curBase() { return (currentDir && currentDir !== '.') ? currentDir : ''; }
+
+  async function newFolder() {
+    const name = prompt('Folder name:');
+    if (!name || !name.trim()) return;
+    const base = curBase();
+    const path = base ? base + '/' + name.trim() : name.trim();
+    try {
+      await fetchJSON('/fs/mkdir', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+      loadDir(currentDir);
+    } catch (e) { setStatus(e.message, 'err'); alert(e.message); }
+  }
+
+  async function newFile() {
+    const name = prompt('File name:');
+    if (!name || !name.trim()) return;
+    const base = curBase();
+    const path = base ? base + '/' + name.trim() : name.trim();
+    try {
+      await fetchJSON('/fs/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, content: '' }) });
+      loadDir(currentDir);
+      openTab(path);
+    } catch (e) { setStatus(e.message, 'err'); alert(e.message); }
+  }
+
+  async function deletePath(path) {
+    if (!path) return;
+    const name = (path || '').split('/').pop() || path;
+    if (!confirm('Delete "' + name + '"? This cannot be undone.')) return;
+    try {
+      await fetchJSON('/fs/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+      loadDir(currentDir);
+      const idx = tabs.findIndex((t) => t.path === path);
+      if (idx >= 0) closeTab(tabs[idx].id);
+    } catch (e) { setStatus(e.message, 'err'); alert(e.message); }
+  }
+
+  $('browseBtn').addEventListener('click', goPath);
+  $('upBtn').addEventListener('click', goUp);
+  $('termBtn').addEventListener('click', openTerminalHere);
+  $('newFolderBtn').addEventListener('click', newFolder);
+  $('newFileBtn').addEventListener('click', newFile);
+  pathInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') goPath(); });
+  $('refreshBtn').addEventListener('click', refreshActive);
+  $('saveBtn').addEventListener('click', saveActive);
+  $('autoReload').addEventListener('change', startAutoReload);
+  startAutoReload();
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if (cmEditor && activeTabId != null) {
+        e.preventDefault();
+        saveActive();
+      }
+    }
+  });
+
+  $('wrapChk').addEventListener('change', () => {
+    wrapState = $('wrapChk').checked;
+    if (cmEditor && cmEditor.setWrap) cmEditor.setWrap(wrapState);
+  });
+
+  setInterval(() => {
+    if ($('treeRefresh').checked && currentDir != null) loadDir(currentDir);
+  }, 4000);
+
+  // ── Boot: support ?path=... deep links or start at filesystem.browser_root ─
+  syncToolbar(null);
+  const initPath = new URLSearchParams(location.search).get('path');
+  if (initPath) {
+    fetchJSON('/fs/stat?path=' + encodeURIComponent(initPath)).then(() => {
+      const parent = initPath.includes('/') ? initPath.slice(0, initPath.lastIndexOf('/')) : '';
+      loadDir(parent);
+      openTab(initPath);
+    }).catch(() => {
+      loadDir(initPath);
+    });
+  } else {
+    loadDir('');
+  }
+
+  // ── Suppress the browser's "unsaved changes" dialog ────────────────────
+  function _syncDefault(el) {
+    if (!el || !el.tagName) return;
+    if (el.type === 'checkbox' || el.type === 'radio') {
+      el.defaultChecked = el.checked;
+    } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      el.defaultValue = el.value;
+    } else if (el.tagName === 'SELECT') {
+      for (var i = 0; i < el.options.length; i++) el.options[i].defaultSelected = el.options[i].selected;
+    }
+  }
+  function _clearDirty() {
+    document.querySelectorAll('input, textarea, select').forEach(_syncDefault);
+  }
+  document.addEventListener('input', function (e) { _syncDefault(e.target); }, true);
+  document.addEventListener('change', function (e) { _syncDefault(e.target); }, true);
+  window.addEventListener('beforeunload', _clearDirty);
+  window.addEventListener('pagehide', _clearDirty);
+})();
+</script>
+</body>
+</html>
