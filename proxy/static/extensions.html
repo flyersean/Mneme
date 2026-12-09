@@ -53,12 +53,22 @@
   .act .act-ico { font-size:12px; opacity:.85; }
   .act-note { color:var(--muted); font-size:12px; margin-top:6px; }
   .act-note code { background:var(--panel); padding:1px 5px; border-radius:4px; font-size:11px; }
-  .cfg-actions { border-top:1px solid var(--line); margin-top:16px; padding-top:14px; }
+  .cfg-actions { border-bottom:1px solid var(--line); margin-bottom:16px; padding-bottom:14px; }
   .cfg-actions h3 { margin:0 0 4px; font-size:12px; font-weight:650; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; }
   .cfg-actions .act-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px; }
   .cfg-actions .act-desc { color:var(--muted); font-size:12px; }
-  .cfg-actions pre { background:var(--code-bg); border:1px solid var(--line); border-radius:7px; padding:10px 12px; font-size:11.5px; line-height:1.5; overflow-x:auto; margin:10px 0 0; color:var(--muted); }
+  .cfg-actions details.act-help { margin-top:10px; }
+  .cfg-actions details.act-help summary { cursor:pointer; font-size:12px; color:var(--muted); user-select:none; }
+  .cfg-actions pre { background:var(--code-bg); border:1px solid var(--line); border-radius:7px; padding:10px 12px; font-size:11.5px; line-height:1.5; overflow-x:auto; margin:8px 0 0; color:var(--muted); }
   .act-out { background:var(--code-bg); border:1px solid var(--line); border-radius:7px; padding:10px 12px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; white-space:pre-wrap; margin-top:10px; max-height:200px; overflow:auto; }
+  .act-status { margin-top:10px; padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:var(--code-bg); font-size:12px; }
+  .act-status.ok { border-color:var(--green); }
+  .act-status.err { border-color:var(--red); color:var(--red); }
+  .act-status pre { margin:6px 0 0; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:11.5px; white-space:pre-wrap; max-height:160px; overflow:auto; border:none; padding:0; background:none; color:var(--fg); }
+  .cfg-instructions { background:var(--bg); border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:8px; padding:10px 14px; margin-bottom:14px; }
+  .cfg-instructions summary { cursor:pointer; font-size:12px; font-weight:650; text-transform:uppercase; letter-spacing:.5px; color:var(--accent); user-select:none; }
+  .cfg-instructions .inst-body { margin-top:8px; font-size:13px; line-height:1.55; color:var(--fg); white-space:pre-wrap; }
+  .field .field-desc { color:var(--muted); font-size:12px; margin-top:4px; line-height:1.4; }
 
   .modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,.42); display:none; align-items:center; justify-content:center; z-index:50; }
   .modal-overlay.open { display:flex; }
@@ -179,26 +189,126 @@ function renderActions(e) {
   return `<div class="ext-actions">${btns}</div>${note}`;
 }
 
-async function runAction(name, id, btn) {
-  const ext = exts.find(x => x.name === name) || {};
-  const a = (ext.actions || []).find(x => x.id === id) || {};
+let cfgName = '';
+let cfgData = null;
+
+function collectCfgValues() {
+  const values = {};
+  const list = (cfgData && Array.isArray(cfgData.config))
+    ? cfgData.config
+    : ((exts.find(x => x.name === cfgName) || {}).config || []);
+  for (const c of list) {
+    const el = document.getElementById('cfg_' + (c.key || ''));
+    if (el) values[c.key] = el.value;
+  }
+  return values;
+}
+
+function substUrlClient(tpl, values) {
+  if (!tpl) return '';
+  const qIdx = tpl.indexOf('?');
+  const base = qIdx >= 0 ? tpl.slice(0, qIdx) : tpl;
+  const query = qIdx >= 0 ? tpl.slice(qIdx + 1) : null;
+  const replRaw = (_, k) => (values[k] != null && values[k] !== '' ? String(values[k]) : '{' + k + '}');
+  const replQ = (_, k) => {
+    if (values[k] == null || values[k] === '') return '{' + k + '}';
+    return encodeURIComponent(String(values[k])).replace(/%2F/g, '/').replace(/%3A/g, ':').replace(/%7E/g, '~');
+  };
+  const outBase = base.replace(/\{([A-Za-z0-9_.-]+)\}/g, replRaw);
+  return query == null ? outBase : outBase + '?' + query.replace(/\{([A-Za-z0-9_.-]+)\}/g, replQ);
+}
+
+function syncCfgActionLinks() {
+  const values = collectCfgValues();
+  document.querySelectorAll('#cfgBody a.act[data-url-template]').forEach(a => {
+    if (a.classList.contains('disabled')) return;
+    const tpl = a.getAttribute('data-url-template');
+    if (tpl) a.setAttribute('href', substUrlClient(tpl, values));
+  });
+}
+
+async function persistCfgQuietly(name) {
+  if (!name || cfgName !== name) return true;
+  const values = collectCfgValues();
+  const body = { values };
+  if (cmEditor) body.config_file_content = cmEditor.getValue();
+  const r = await fetch('/extensions/' + encodeURIComponent(name) + '/config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || 'failed to save config');
+  return true;
+}
+
+async function runAction(name, id, btn, fromCfg) {
+  const acts = (fromCfg && cfgData && cfgName === name && Array.isArray(cfgData.actions))
+    ? cfgData.actions
+    : ((exts.find(x => x.name === name) || {}).actions || []);
+  const a = acts.find(x => x.id === id) || {};
   if (a.confirm && !confirm(a.confirm)) return;
-  const old = btn ? btn.textContent : '';
-  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  const oldHtml = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
+  const statusEl = fromCfg ? document.getElementById('cfgActionStatus') : null;
+  if (statusEl) { statusEl.innerHTML = ''; }
+
+  // Pre-open tab synchronously on user gesture when the action opens a URL on success,
+  // so browsers never block the navigation after the async fetch resolves.
+  let popup = null;
+  if (a.then_open) {
+    try { popup = window.open('about:blank', '_blank'); } catch (e) { popup = null; }
+  }
+
   try {
+    if (fromCfg && cfgName === name) {
+      await persistCfgQuietly(name);
+    }
     const r = await fetch('/extensions/' + encodeURIComponent(name) + '/action', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action_id: id })
     });
     const j = await r.json();
-    if (j.ok && j.url) { window.open(j.url, '_blank', 'noopener'); }
-    else if (!j.ok) { alert(j.error || 'action failed'); }
-    else if (j.output) { showActionOutput(name, j.output); }
-    else { setTimeout(load, 600); }
+    if (!j.ok) {
+      if (popup && !popup.closed) popup.close();
+      const msg = j.error || j.output || 'action failed';
+      if (statusEl) {
+        statusEl.innerHTML = `<div class="act-status err"><strong>Failed:</strong><pre>${esc(msg)}</pre></div>`;
+      } else {
+        alert(msg);
+      }
+      return;
+    }
+    if (j.url) {
+      if (popup && !popup.closed) {
+        popup.location.href = j.url;
+      } else {
+        window.open(j.url, '_blank', 'noopener');
+      }
+      if (statusEl) {
+        const outBlock = j.output ? `<pre>${esc(j.output)}</pre>` : '';
+        statusEl.innerHTML = `<div class="act-status ok"><strong>Done</strong> — <a href="${esc(j.url)}" target="_blank" rel="noopener">Open in new tab ↗</a>${outBlock}</div>`;
+      }
+      setTimeout(load, 400);
+    } else {
+      if (popup && !popup.closed) popup.close();
+      if (j.output) {
+        if (statusEl) {
+          statusEl.innerHTML = `<div class="act-status ok"><strong>Output</strong><pre>${esc(j.output)}</pre></div>`;
+        } else {
+          showActionOutput(name, j.output);
+        }
+      } else {
+        setTimeout(load, 600);
+      }
+    }
   } catch (err) {
-    alert('action failed: ' + err.message);
+    if (popup && !popup.closed) popup.close();
+    if (statusEl) {
+      statusEl.innerHTML = `<div class="act-status err">Action failed: ${esc(err.message)}</div>`;
+    } else {
+      alert('action failed: ' + err.message);
+    }
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = old; }
+    if (btn) { btn.disabled = false; btn.innerHTML = oldHtml; }
   }
 }
 
@@ -220,44 +330,59 @@ async function killExt(name) {
   if (j.ok) { setTimeout(load, 600); } else { alert(j.error || 'failed to kill'); }
 }
 
-let cfgName = '';
 async function openCfg(name) {
   cfgName = name;
   const r = await fetch('/extensions/' + encodeURIComponent(name) + '/config');
   const j = await r.json();
+  cfgData = j;
   const body = document.getElementById('cfgBody');
   document.getElementById('cfgTitle').textContent = 'Configure ' + name;
-  let html = '';
+  let fieldsHtml = '';
   const values = j.values || {};
   for (const c of (j.config || [])) {
     const key = c.key || '';
     const cur = values[key] != null ? values[key] : (c.default || '');
     const req = c.required ? ' <span class="req">*</span>' : '';
-    html += `<div class="field"><label>${esc(c.label || key)}${req}</label>`;
+    fieldsHtml += `<div class="field"><label>${esc(c.label || key)}${req}</label>`;
     if (c.type === 'secret') {
-      html += `<input type="password" id="cfg_${esc(key)}" value="${esc(cur)}" />`;
+      fieldsHtml += `<input type="password" id="cfg_${esc(key)}" value="${esc(cur)}" />`;
     } else if (c.type === 'select' && c.options) {
-      html += `<select id="cfg_${esc(key)}">` + c.options.map(o => `<option${o === cur ? ' selected' : ''}>${esc(o)}</option>`).join('') + `</select>`;
+      fieldsHtml += `<select id="cfg_${esc(key)}">` + c.options.map(o => `<option${o === cur ? ' selected' : ''}>${esc(o)}</option>`).join('') + `</select>`;
     } else if (c.type === 'number') {
-      html += `<input type="number" id="cfg_${esc(key)}" value="${esc(cur)}" />`;
+      fieldsHtml += `<input type="number" id="cfg_${esc(key)}" value="${esc(cur)}" />`;
     } else {
-      html += `<input type="text" id="cfg_${esc(key)}" value="${esc(cur)}" />`;
+      fieldsHtml += `<input type="text" id="cfg_${esc(key)}" value="${esc(cur)}" />`;
+    }
+    if (c.description) {
+      fieldsHtml += `<div class="field-desc">${esc(c.description)}</div>`;
     }
     if (c.generate) {
-      html += `<button type="button" style="margin-top:6px" onclick="genToken('${esc(key)}')">Generate</button>`;
+      fieldsHtml += `<button type="button" style="margin-top:6px" onclick="genToken('${esc(key)}')">Generate</button>`;
     }
-    html += `</div>`;
+    fieldsHtml += `</div>`;
   }
+  let fileHtml = '';
   if (j.config_file) {
-    html += `<div class="field"><label>${esc(j.config_file)} (YAML)</label>` +
+    fileHtml = `<div class="field"><label>${esc(j.config_file)} (YAML)</label>` +
       `<div class="cm-toolbar"><button type="button" onclick="formatYaml()">Format</button><span class="yaml-status" id="yamlStatus"></span></div>` +
       `<textarea id="cfg_file">${esc(j.config_file_content || '')}</textarea></div>`;
   }
-  if (!html) html = '<div class="empty">This extension has no configurable settings.</div>';
-  // Actions go at the TOP of the dialog — otherwise they sit below the 60vh YAML
-  // editor and look like they don't exist.
-  html = renderCfgActions(j, name) + html;
-  body.innerHTML = html;
+  const instHtml = renderCfgInstructions(j);
+  const actionsHtml = renderCfgActions(j, name);
+  const emptyHtml = (!fieldsHtml && !fileHtml) ? '<div class="empty">This extension has no configurable settings.</div>' : '';
+  // Order: instructions (if any) -> actions (always above the fold) -> config fields -> YAML config_file.
+  body.innerHTML = instHtml + actionsHtml + fieldsHtml + fileHtml + emptyHtml;
+  body.querySelectorAll('input[id^="cfg_"], select[id^="cfg_"]').forEach(el => {
+    el.addEventListener('input', syncCfgActionLinks);
+    el.addEventListener('change', syncCfgActionLinks);
+  });
+  body.querySelectorAll('a.act[data-url-template]').forEach(a => {
+    a.addEventListener('click', () => {
+      if (a.classList.contains('disabled')) return;
+      syncCfgActionLinks();
+      persistCfgQuietly(name).then(() => setTimeout(load, 400)).catch(() => {});
+    });
+  });
   cmEditor = null;
   const modal = document.getElementById('cfgModal');
   modal.classList.toggle('wide', !!j.config_file);
@@ -267,6 +392,15 @@ async function openCfg(name) {
     // CodeMirror can't measure inside display:none — re-measure once the modal is laid out.
     requestAnimationFrame(() => requestAnimationFrame(() => { if (cmEditor) cmEditor.refresh(); }));
   }
+}
+
+function renderCfgInstructions(j) {
+  const txt = (j && j.instructions) ? String(j.instructions).trim() : '';
+  if (!txt) return '';
+  return `<details class="cfg-instructions" open>
+    <summary>Instructions</summary>
+    <div class="inst-body">${esc(txt)}</div>
+  </details>`;
 }
 
 function renderCfgActions(j, name) {
@@ -280,10 +414,11 @@ function renderCfgActions(j, name) {
     const desc = a.description ? `<span class="act-desc">${esc(a.description)}</span>` : '';
     if (a.type === 'open_url') {
       const href = a.available ? esc(a.url) : '#';
-      return `<div class="act-row"><a class="${cls}" href="${href}" target="_blank" rel="noopener">${ico}${esc(a.label)}</a>${desc}</div>`;
+      const tplAttr = a.url_template ? ` data-url-template="${esc(a.url_template)}"` : '';
+      return `<div class="act-row"><a class="${cls}" href="${href}" target="_blank" rel="noopener"${tplAttr}>${ico}${esc(a.label)}</a>${desc}</div>`;
     }
-    const oc = a.available ? ` onclick="runAction('${esc(name)}','${esc(a.id)}',this)"` : '';
-    return `<div class="act-row"><button class="${cls}"${oc}>${ico}${esc(a.label)}</button>${desc}</div>`;
+    const oc = a.available ? ` onclick="runAction('${esc(name)}','${esc(a.id)}',this,true)"` : '';
+    return `<div class="act-row"><button type="button" class="${cls}"${oc}>${ico}${esc(a.label)}</button>${desc}</div>`;
   }).join('');
 
   const example = [
@@ -296,29 +431,32 @@ function renderCfgActions(j, name) {
     '    primary: true',
   ].join('\n');
 
+  const helpBlock = acts.length
+    ? `<details class="act-help"><summary>Action manifest reference</summary><div class="act-desc" style="margin-top:6px">Defined by <code>actions:</code> in <code>extension.yaml</code>. <code>{TOKENS}</code> fill from config fields plus <code>{port}</code>, <code>{url}</code>, <code>{name}</code>, <code>{path}</code>.</div><pre>${esc(example)}</pre></details>`
+    : `<div class="act-desc" style="margin-top:8px">No actions defined yet — add <code>actions:</code> to <code>extension.yaml</code>:</div><pre>${esc(example)}</pre>`;
+
   return `<div class="cfg-actions">
     <h3>Actions</h3>
-    <div class="act-desc">Buttons defined by the <code>actions:</code> list in this extension's <code>extension.yaml</code>. <code>{TOKENS}</code> are filled from the config above (e.g. <code>{CANVAS_PORT}</code>), plus <code>{port}</code>, <code>{url}</code>, <code>{name}</code>, <code>{path}</code>.</div>
-    ${rows || '<div class="act-desc" style="margin-top:8px">No actions defined yet — add one to the manifest:</div>'}
-    <pre>${esc(example)}</pre>
+    ${rows}
+    <div id="cfgActionStatus"></div>
+    ${helpBlock}
   </div>`;
 }
 
 async function saveCfg() {
-  const values = {};
-  const ext = exts.find(x => x.name === cfgName) || {};
-  for (const c of (ext.config || [])) {
-    const el = document.getElementById('cfg_' + (c.key || ''));
-    if (el) values[c.key] = el.value;
-  }
+  const values = collectCfgValues();
   const body = { values };
   if (cmEditor) body.config_file_content = cmEditor.getValue();
   const r = await fetch('/extensions/' + encodeURIComponent(cfgName) + '/config', {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
   });
   const j = await r.json();
-  if (j.ok) document.getElementById('cfgModal').classList.remove('open');
-  else alert(j.error || 'failed to save');
+  if (j.ok) {
+    document.getElementById('cfgModal').classList.remove('open');
+    load();
+  } else {
+    alert(j.error || 'failed to save');
+  }
 }
 
 async function genToken(key) {

@@ -1,13 +1,45 @@
 # Mneme extension manifest — see extensions/README.md for the spec.
-# The swarm is a one-shot orchestrator: Run starts it from this directory,
-# Configure opens swarm_config.yaml in the YAML editor, Kill stops a stuck run.
+# Swarm runs from its own self-contained working folder (SWARM_PATH).
+# Use Configure to set the folder path, copy the orchestrators + starter
+# swarm_config.yaml into it, and open it in the Inspector to edit and run.
 
 name: swarm
-description: Declarative multi-proxy workflow orchestrator (serial driver)
+description: Declarative multi-proxy workflow orchestrator (serial & parallel drivers)
 
 command: ["python3", "swarm_orchestrator.py"]
 args: ["swarm_config.yaml"]
+cwd: "{SWARM_PATH}"
 
-# The editor shows this file directly — edit the loop's steps, ports, prompts and
-# paths (relative to this directory) and re-Run to pick up the changes.
-config_file: swarm_config.yaml
+instructions: |
+  Each swarm lives in its own self-contained working folder (so configs, boards, and outputs stay together).
+
+  1. Set "Swarm folder path" below (new or existing folder).
+  2. Click "Initialize & Open in Inspector" — creates the folder if needed, copies swarm_orchestrator.py, swarm_p_orchestrator.py, scripts/now.py, and a starter swarm_config.yaml (existing swarm_config.yaml is never overwritten), then opens the folder in Inspector.
+  3. Edit swarm_config.yaml in Inspector (or Canvas / any external editor), seed your input folder, and click Terminal in Inspector to run or stop the swarm:
+     python3 swarm_orchestrator.py swarm_config.yaml
+     (or swarm_p_orchestrator.py for parallel steps)
+
+config:
+  - key: SWARM_PATH
+    label: Swarm folder path
+    type: string
+    required: true
+    default: "~/swarm"
+    description: "Folder to initialize and run this swarm from (new or existing, e.g. ~/swarm or ~/swarms/my-project)."
+
+actions:
+  - id: init_open
+    label: "Initialize & Open in Inspector"
+    type: run_command
+    command: ["python3", "scripts/init_swarm.py", "--path", "{SWARM_PATH}"]
+    then_open: "/inspector?path={SWARM_PATH}"
+    when: always
+    primary: true
+    description: "Create folder if missing, copy orchestrators + starter config (keeps existing swarm_config.yaml), and open in Inspector"
+
+  - id: open_inspector
+    label: "Open in Inspector"
+    type: open_url
+    url: "/inspector?path={SWARM_PATH}"
+    when: always
+    description: "Open the configured swarm folder directly in Inspector without copying files"

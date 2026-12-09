@@ -215,9 +215,11 @@ Fields:
 | --- | --- |
 | `name` | identifier shown on the page (defaults to the directory name) |
 | `description` | one-line summary |
-| `command` | the executable + fixed args, run from the manifest's directory |
-| `args` | trailing args; `{port}` and `{url}` are substituted with the proxy's own |
-| `config` | a list of `{key, label, type, required, default, options}` — each `key` is exported into the process env |
+| `instructions` | optional multi-line help text rendered in a collapsible banner at the top of the Configure dialog (alias: `help`) |
+| `command` | the executable + fixed args, run from the manifest's directory (or `cwd`) |
+| `args` | trailing args; `{port}`, `{url}`, and config `{TOKENS}` are substituted |
+| `cwd` | optional working directory for `command` (supports `{TOKENS}`, e.g. `"{SWARM_PATH}"`) |
+| `config` | a list of `{key, label, type, required, default, options, description}` — each `key` is exported into the process env |
 | `config_file` | optional path to a YAML file in this directory; the page shows it as a raw editor instead of a form |
 | `actions` | a list of programmable buttons — see [Action buttons](#action-buttons) |
 | `health` | optional endpoint the page could poll (reserved for v2) |
@@ -255,6 +257,7 @@ actions:
 | `method` | HTTP method for `http_post` (default `POST`) |
 | `body` | JSON object sent with `http_post` |
 | `command` | argv list for `run_command`, run from the manifest's directory |
+| `then_open` | optional URL to open in a new tab after `run_command` exits `0` (supports `{TOKENS}`, e.g. `"/inspector?path={SWARM_PATH}"`) |
 | `when` | `always` (default) or `running` — `running` disables the button until the extension is up |
 | `primary` | render as the highlighted button |
 | `confirm` | confirmation prompt shown before running |

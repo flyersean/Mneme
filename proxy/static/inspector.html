@@ -896,12 +896,15 @@
   syncToolbar(null);
   const initPath = new URLSearchParams(location.search).get('path');
   if (initPath) {
-    fetchJSON('/fs/stat?path=' + encodeURIComponent(initPath)).then(() => {
+    fetchJSON('/fs/list?path=' + encodeURIComponent(initPath)).then((j) => {
+      pathInput.value = initPath;
+      pathInput.defaultValue = initPath;
+      renderTree(j);
+      currentDir = j.current || '';
+    }).catch(() => {
       const parent = initPath.includes('/') ? initPath.slice(0, initPath.lastIndexOf('/')) : '';
       loadDir(parent);
       openTab(initPath);
-    }).catch(() => {
-      loadDir(initPath);
     });
   } else {
     loadDir('');

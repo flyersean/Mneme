@@ -1943,6 +1943,7 @@ def _normalize_ext_actions(raw):
             "label": str(a.get("label") or aid).strip(),
             "type": typ,
             "url": str(a.get("url") or "").strip(),
+            "then_open": str(a.get("then_open") or "").strip(),
             "method": str(a.get("method") or "POST").strip().upper(),
             "body": a.get("body") if isinstance(a.get("body"), dict) else {},
             "command": a.get("command") if isinstance(a.get("command"), list) else [],
@@ -1990,6 +1991,41 @@ def _ext_subst(text, manifest, env=None):
     return re.sub(r"\{([A-Za-z0-9_.-]+)\}", _repl, text)
 
 
+def _ext_subst_url(text, manifest, env=None):
+    """Substitute {TOKEN}s in a URL, percent-encoding query-part values."""
+    if not isinstance(text, str) or not text:
+        return text
+    from urllib.parse import quote as _url_quote
+    env = _ext_effective_env(manifest) if env is None else env
+    mapping = {
+        "port": str(PORT),
+        "url": f"http://localhost:{PORT}",
+        "name": manifest.get("name", ""),
+        "dir": manifest.get("dir", ""),
+        "path": manifest.get("path", ""),
+    }
+    mapping.update({str(k): str(v) for k, v in env.items()})
+
+    if "?" in text:
+        base, query = text.split("?", 1)
+    else:
+        base, query = text, None
+
+    def _repl_raw(m):
+        return mapping.get(m.group(1), m.group(0))
+
+    def _repl_q(m):
+        if m.group(1) not in mapping:
+            return m.group(0)
+        return _url_quote(mapping[m.group(1)], safe="/:~._-")
+
+    out_base = re.sub(r"\{([A-Za-z0-9_.-]+)\}", _repl_raw, base)
+    if query is None:
+        return out_base
+    out_query = re.sub(r"\{([A-Za-z0-9_.-]+)\}", _repl_q, query)
+    return out_base + "?" + out_query
+
+
 def _ext_resolve_actions(manifest, running=None):
     """Actions with templates resolved, ready for the UI to render."""
     env = _ext_effective_env(manifest)
@@ -1998,7 +2034,9 @@ def _ext_resolve_actions(manifest, running=None):
     out = []
     for a in (manifest.get("actions") or []):
         item = dict(a)
-        item["url"] = _ext_subst(a.get("url") or "", manifest, env)
+        item["url_template"] = a.get("url") or ""
+        item["url"] = _ext_subst_url(a.get("url") or "", manifest, env)
+        item["then_open"] = _ext_subst_url(a.get("then_open") or "", manifest, env)
         item["command"] = [_ext_subst(c, manifest, env) for c in (a.get("command") or [])]
         item["body"] = {k: _ext_subst(v, manifest, env) if isinstance(v, str) else v
                         for k, v in (a.get("body") or {}).items()}
@@ -2034,7 +2072,9 @@ def _load_extension_manifests():
             "name": name,
             "dir": entry,
             "path": ext_dir,
+            "cwd": str(m.get("cwd") or "").strip(),
             "description": m.get("description") or "",
+            "instructions": str(m.get("instructions") or m.get("help") or "").strip(),
             "command": m.get("command") or [],
             "args": m.get("args") or [],
             "config": m.get("config") or [],
@@ -2116,15 +2156,26 @@ def _gateway_api_token(auth=None):
 
 def _ext_spawn(manifest, auth=None):
     """Launch an extension process (its `command` + `args`, with {port}/{url}
-    substituted) from its own directory, inheriting the saved env config."""
-    cmd = list(manifest.get("command") or [])
-    args = [a.replace("{port}", str(PORT)).replace("{url}", f"http://localhost:{PORT}")
-            for a in (manifest.get("args") or [])]
+    substituted) from its own directory (or manifest `cwd`), inheriting the
+    saved env config."""
+    eff_env = _ext_effective_env(manifest)
+    cmd = [_ext_subst(c, manifest, eff_env) for c in (manifest.get("command") or [])]
+    args = [_ext_subst(a, manifest, eff_env) for a in (manifest.get("args") or [])]
     full = cmd + args
     env = os.environ.copy()
-    for k, v in _ext_read_env(manifest["name"]).items():
+    for k, v in eff_env.items():
         env[k] = v
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    run_cwd = manifest["path"]
+    if manifest.get("cwd"):
+        raw_cwd = _ext_subst(manifest["cwd"], manifest, eff_env).strip()
+        if raw_cwd:
+            run_cwd = _resolve_browser_path(raw_cwd, _browser_root())
+            if not os.path.isdir(run_cwd):
+                raise FileNotFoundError(
+                    f"Working directory does not exist: {run_cwd}. "
+                    "Open Configure and run the setup action first."
+                )
     # Give the extension a machine token so it can authenticate its
     # server-to-proxy calls (the proxy has auth on). Failures are ignored so a
     # broken auth store never blocks an extension from launching.
@@ -2142,7 +2193,7 @@ def _ext_spawn(manifest, auth=None):
     if _cap:
         _trim_file(_ext_logfile(manifest["name"]), _cap)
     logf = open(_ext_logfile(manifest["name"]), "a", encoding="utf-8")
-    proc = subprocess.Popen(full, cwd=manifest["path"], env=env,
+    proc = subprocess.Popen(full, cwd=run_cwd, env=env,
                             stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
     with open(_ext_pidfile(manifest["name"]), "w") as f:
         f.write(str(proc.pid))
@@ -10702,6 +10753,18 @@ def _browser_root() -> str:
     return os.path.realpath(os.path.expanduser(str(cfg or os.environ.get("MNEME_BROWSER_ROOT", "~"))))
 
 
+def _resolve_browser_path(rel: str, root: str) -> str:
+    """Resolve a user-supplied path (empty, relative to root, ~-prefixed, or
+    absolute) to a canonical realpath. Callers must still enforce _within()."""
+    raw = (rel or "").strip()
+    if not raw:
+        return os.path.realpath(root)
+    expanded = os.path.expanduser(raw)
+    if os.path.isabs(expanded):
+        return os.path.realpath(expanded)
+    return os.path.realpath(os.path.join(root, expanded))
+
+
 def _model_scope() -> list:
     """Model read/write scope roots. `filesystem.model_scope` may be a single
     path (string) or a list of paths (multiple roots); normalize to a resolved
@@ -10870,6 +10933,7 @@ if FLASK_OK:
             running = _ext_is_running(m["name"])
             exts.append({
                 "name": m["name"], "dir": m["dir"], "description": m["description"],
+                "instructions": m.get("instructions") or "",
                 "config": m["config"], "config_file": m["config_file"], "health": m["health"],
                 "running": running,
                 "actions": _ext_resolve_actions(m, running=running),
@@ -10914,15 +10978,21 @@ if FLASK_OK:
                 if not cmd:
                     return _cors_response({"ok": False, "error": "action has no command"}, status=400)
                 env = os.environ.copy()
+                env.setdefault("MNEME_BROWSER_ROOT", _browser_root())
                 env.update(_ext_effective_env(m))
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
                 p = subprocess.run(cmd, cwd=m["path"], env=env, capture_output=True,
                                    text=True, timeout=120)
                 out = ((p.stdout or "") + (p.stderr or "")).strip()
-                return _cors_response({
+                resp = {
                     "ok": p.returncode == 0, "returncode": p.returncode,
                     "output": out[-4000:],
-                })
+                }
+                if p.returncode == 0 and act.get("then_open"):
+                    resp["url"] = act["then_open"]
+                elif p.returncode != 0 and out:
+                    resp["error"] = out[-1000:]
+                return _cors_response(resp)
         except subprocess.TimeoutExpired:
             return _cors_response({"ok": False, "error": "action timed out"}, status=504)
         except Exception as e:
@@ -10972,6 +11042,7 @@ if FLASK_OK:
         return _cors_response({
             "name": name, "config": m["config"], "values": _ext_read_env(name),
             "config_file": m.get("config_file"), "config_file_content": cf_content,
+            "instructions": m.get("instructions") or "",
             # Actions are resolved here (not read from the page's cached list) so the
             # Configure dialog always reflects the manifest on disk.
             "actions": _ext_resolve_actions(m),
@@ -12213,7 +12284,7 @@ if FLASK_OK:
     def fs_list():
         root = _browser_root()
         rel = request.args.get("path", "") or ""
-        target = os.path.realpath(os.path.join(root, rel))
+        target = _resolve_browser_path(rel, root)
         if not _within(target, root):
             target = root  # path-traversal guard
         if not os.path.isdir(target):
@@ -12244,7 +12315,7 @@ if FLASK_OK:
     def fs_read():
         root = _browser_root()
         rel = request.args.get("path", "") or ""
-        target = os.path.realpath(os.path.join(root, rel))
+        target = _resolve_browser_path(rel, root)
         if not _within(target, root):
             return _cors_response({"error": "outside browser scope"}, 403)
         if not os.path.isfile(target):
@@ -12274,10 +12345,7 @@ if FLASK_OK:
         (used by the Inspector for images, PDFs, audio/video, and downloads)."""
         root = _browser_root()
         rel = request.args.get("path", "") or ""
-        if os.path.isabs(rel):
-            target = os.path.realpath(os.path.expanduser(rel))
-        else:
-            target = os.path.realpath(os.path.join(root, rel))
+        target = _resolve_browser_path(rel, root)
         if not _within(target, root):
             return _cors_response({"error": "outside browser scope"}, 403)
         if not os.path.isfile(target):
@@ -12314,10 +12382,7 @@ if FLASK_OK:
         used by the Inspector to auto-reload images/PDFs only when modified."""
         root = _browser_root()
         rel = request.args.get("path", "") or ""
-        if os.path.isabs(rel):
-            target = os.path.realpath(os.path.expanduser(rel))
-        else:
-            target = os.path.realpath(os.path.join(root, rel))
+        target = _resolve_browser_path(rel, root)
         if not _within(target, root):
             return _cors_response({"error": "outside browser scope"}, 403)
         if not os.path.isfile(target):
@@ -12510,7 +12575,7 @@ if FLASK_OK:
         data = request.get_json(force=True, silent=True) or {}
         path = (data.get("path") or "").strip()
         root = _browser_root()
-        target = os.path.realpath(os.path.join(root, path)) if path else root
+        target = _resolve_browser_path(path, root) if path else root
         if not _within(target, root):
             target = root
         if not os.path.isdir(target):
