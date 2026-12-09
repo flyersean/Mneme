@@ -1910,6 +1910,104 @@ def _extensions_runtime_dir() -> str:
     return d
 
 
+_EXT_ACTION_TYPES = ("open_url", "http_post", "run_command")
+
+
+def _normalize_ext_actions(raw):
+    """Normalize the `actions:` list from an extension manifest.
+
+    An action is a programmable button rendered on the /extensions page (and in
+    the Configure dialog). Three kinds:
+
+      open_url     open a URL in a new browser tab (resolved server-side, so the
+                   button can be a plain <a> and never trips a popup blocker)
+      http_post    POST a JSON body to a URL (e.g. an extension's own API)
+      run_command  run a command from the extension directory
+
+    Any `{TOKEN}` in url/command/body is substituted at render time from the
+    proxy port/url, the extension name/dir/path, and the extension's saved
+    config env values (so `{CANVAS_PORT}` works).
+    """
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for i, a in enumerate(raw):
+        if not isinstance(a, dict):
+            continue
+        typ = str(a.get("type") or "open_url").strip().lower()
+        if typ not in _EXT_ACTION_TYPES:
+            typ = "open_url"
+        aid = str(a.get("id") or f"action{i + 1}").strip()
+        out.append({
+            "id": aid,
+            "label": str(a.get("label") or aid).strip(),
+            "type": typ,
+            "url": str(a.get("url") or "").strip(),
+            "method": str(a.get("method") or "POST").strip().upper(),
+            "body": a.get("body") if isinstance(a.get("body"), dict) else {},
+            "command": a.get("command") if isinstance(a.get("command"), list) else [],
+            "when": str(a.get("when") or "always").strip().lower(),
+            "primary": bool(a.get("primary")),
+            "description": str(a.get("description") or "").strip(),
+            "confirm": str(a.get("confirm") or "").strip(),
+        })
+    return out
+
+
+def _ext_effective_env(manifest):
+    """Manifest config defaults overlaid with the values saved from the UI."""
+    vals = {}
+    for c in (manifest.get("config") or []):
+        if not isinstance(c, dict):
+            continue
+        k = c.get("key")
+        if k and c.get("default") not in (None, ""):
+            vals[str(k)] = str(c.get("default"))
+    try:
+        vals.update(_ext_read_env(manifest["name"]))
+    except Exception:
+        pass
+    return vals
+
+
+def _ext_subst(text, manifest, env=None):
+    """Substitute {TOKEN}s in an action's url/command/body."""
+    if not isinstance(text, str) or not text:
+        return text
+    env = _ext_effective_env(manifest) if env is None else env
+    mapping = {
+        "port": str(PORT),
+        "url": f"http://localhost:{PORT}",
+        "name": manifest.get("name", ""),
+        "dir": manifest.get("dir", ""),
+        "path": manifest.get("path", ""),
+    }
+    mapping.update({str(k): str(v) for k, v in env.items()})
+
+    def _repl(m):
+        return mapping.get(m.group(1), m.group(0))
+
+    return re.sub(r"\{([A-Za-z0-9_.-]+)\}", _repl, text)
+
+
+def _ext_resolve_actions(manifest, running=None):
+    """Actions with templates resolved, ready for the UI to render."""
+    env = _ext_effective_env(manifest)
+    if running is None:
+        running = _ext_is_running(manifest["name"])
+    out = []
+    for a in (manifest.get("actions") or []):
+        item = dict(a)
+        item["url"] = _ext_subst(a.get("url") or "", manifest, env)
+        item["command"] = [_ext_subst(c, manifest, env) for c in (a.get("command") or [])]
+        item["body"] = {k: _ext_subst(v, manifest, env) if isinstance(v, str) else v
+                        for k, v in (a.get("body") or {}).items()}
+        when = a.get("when") or "always"
+        item["available"] = (when != "running") or bool(running)
+        out.append(item)
+    return out
+
+
 def _load_extension_manifests():
     """Scan extensions/*/extension.yaml. Directories WITHOUT a manifest are
     skipped — they remain 'run in the terminal' extensions (the standard is
@@ -1942,6 +2040,7 @@ def _load_extension_manifests():
             "config": m.get("config") or [],
             "config_file": m.get("config_file") or None,
             "health": m.get("health") or None,
+            "actions": _normalize_ext_actions(m.get("actions") or []),
         })
     return out
 
@@ -10768,12 +10867,67 @@ if FLASK_OK:
     def extensions_list():
         exts = []
         for m in _load_extension_manifests():
+            running = _ext_is_running(m["name"])
             exts.append({
                 "name": m["name"], "dir": m["dir"], "description": m["description"],
                 "config": m["config"], "config_file": m["config_file"], "health": m["health"],
-                "running": _ext_is_running(m["name"]),
+                "running": running,
+                "actions": _ext_resolve_actions(m, running=running),
             })
         return _cors_response({"extensions": exts, "root": _extensions_root()})
+
+    @app.route("/extensions/<name>/action", methods=["POST"])
+    def extensions_action(name):
+        """Execute a manifest-defined action button.
+
+        open_url actions are normally rendered as plain links by the UI; this
+        endpoint still returns the resolved URL so a caller can act on it.
+        http_post and run_command execute server-side.
+        """
+        m = next((x for x in _load_extension_manifests() if x["name"] == name), None)
+        if not m:
+            return _cors_response({"ok": False, "error": f"no extension {name!r}"}, status=404)
+        data = request.get_json(force=True, silent=True) or {}
+        aid = str(data.get("action_id") or "").strip()
+        act = next((a for a in _ext_resolve_actions(m) if a["id"] == aid), None)
+        if not act:
+            return _cors_response({"ok": False, "error": f"no action {aid!r}"}, status=404)
+        if not act.get("available", True):
+            return _cors_response({"ok": False, "error": "extension is not running"}, status=409)
+
+        typ = act["type"]
+        try:
+            if typ == "open_url":
+                return _cors_response({"ok": True, "url": act["url"]})
+
+            if typ == "http_post":
+                if not act["url"]:
+                    return _cors_response({"ok": False, "error": "action has no url"}, status=400)
+                r = requests.request(act["method"], act["url"], json=act["body"] or None, timeout=30)
+                return _cors_response({
+                    "ok": r.status_code < 400, "status": r.status_code,
+                    "body": (r.text or "")[:4000],
+                })
+
+            if typ == "run_command":
+                cmd = list(act["command"])
+                if not cmd:
+                    return _cors_response({"ok": False, "error": "action has no command"}, status=400)
+                env = os.environ.copy()
+                env.update(_ext_effective_env(m))
+                env["PYTHONDONTWRITEBYTECODE"] = "1"
+                p = subprocess.run(cmd, cwd=m["path"], env=env, capture_output=True,
+                                   text=True, timeout=120)
+                out = ((p.stdout or "") + (p.stderr or "")).strip()
+                return _cors_response({
+                    "ok": p.returncode == 0, "returncode": p.returncode,
+                    "output": out[-4000:],
+                })
+        except subprocess.TimeoutExpired:
+            return _cors_response({"ok": False, "error": "action timed out"}, status=504)
+        except Exception as e:
+            return _cors_response({"ok": False, "error": f"{type(e).__name__}: {e}"}, status=500)
+        return _cors_response({"ok": False, "error": f"unsupported action type {typ!r}"}, status=400)
 
     @app.route("/extensions/<name>/run", methods=["POST"])
     def extensions_run(name):

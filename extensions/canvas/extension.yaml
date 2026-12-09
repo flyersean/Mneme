@@ -11,12 +11,29 @@
 #
 # `config` entries are rendered as a form on the /extensions page; each `key`
 # is injected into the process environment when it runs.
+#
+# `actions` are programmable buttons rendered on the /extensions page and in
+# the Configure dialog. `{TOKENS}` are substituted from the config values above
+# plus {port} (proxy port), {url} (proxy base URL), {name}, {dir}, {path}.
+#   type: open_url     open a URL in a new tab
+#   type: http_post    POST a JSON body to a URL
+#   type: run_command  run a command from this directory
+# `when: running` hides the button until the extension is up.
 
 name: canvas
 description: "Shared code workspace — file tree, editor, live preview, version history, export, and run console"
 
 command: ["python3", "canvas_server.py"]
 args: ["--proxy-url", "{url}"]
+
+actions:
+  - id: open
+    label: "Open Canvas"
+    type: open_url
+    url: "http://localhost:{CANVAS_PORT}"
+    when: running
+    primary: true
+    description: "Open the Canvas IDE in a new browser tab"
 
 config:
   - key: CANVAS_PORT

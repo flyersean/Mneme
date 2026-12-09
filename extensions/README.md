@@ -157,6 +157,17 @@ Pi coding-agent tools that let Pi call Mneme's memory and web tools. Much smalle
 the swarm, and useful for seeing how little is required to integrate: it is a couple of
 TypeScript files calling the proxy's endpoints directly.
 
+### `canvas/` — the code workspace IDE
+
+A self-contained HTTP server (default port `9090`) that serves a full editor UI: project
+workspace picker with starter templates, file tree, CodeMirror editor, live preview with
+console-error capture, a Problems panel, split-screen AI diff, version history, export,
+and a run console. It talks to the proxy only over HTTP.
+
+It ships an `extension.yaml`, so it is discovered on the **Extensions** page — press
+**Run**, then **Open Canvas** (a manifest action button, see below) to launch the IDE in
+a browser tab. See [`canvas/README.md`](canvas/README.md).
+
 ## Writing your own
 
 1. **Pick what the proxy should own.** Anything sent to `/v1/chat/completions` arrives
@@ -208,6 +219,7 @@ Fields:
 | `args` | trailing args; `{port}` and `{url}` are substituted with the proxy's own |
 | `config` | a list of `{key, label, type, required, default, options}` — each `key` is exported into the process env |
 | `config_file` | optional path to a YAML file in this directory; the page shows it as a raw editor instead of a form |
+| `actions` | a list of programmable buttons — see [Action buttons](#action-buttons) |
 | `health` | optional endpoint the page could poll (reserved for v2) |
 
 `config` types: `secret` (password), `string`, `number`, `select` (needs `options`).
@@ -216,3 +228,50 @@ Config values are saved per-proxy to `<chunk_dir>/extensions_runtime/<name>.env`
 and injected into the process environment when you press **Run**. Pidfiles live
 alongside them, so **Kill** targets the exact process the page started. Logs go to
 `<chunk_dir>/extensions_runtime/<name>.log` (the **Log** button).
+
+### Action buttons
+
+A manifest can declare **actions** — buttons rendered on the extension card and in the
+Configure dialog. This is how an extension tells the page how to be *used*: without it
+the page can start and stop a process but has no idea where its UI lives.
+
+```yaml
+actions:
+  - id: open
+    label: "Open Canvas"
+    type: open_url
+    url: "http://localhost:{CANVAS_PORT}"
+    when: running
+    primary: true
+    description: "Open the Canvas IDE in a new browser tab"
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | unique within the manifest |
+| `label` | button text |
+| `type` | `open_url` (new tab), `http_post` (POST a JSON body), `run_command` (run a command) |
+| `url` | target for `open_url` / `http_post` |
+| `method` | HTTP method for `http_post` (default `POST`) |
+| `body` | JSON object sent with `http_post` |
+| `command` | argv list for `run_command`, run from the manifest's directory |
+| `when` | `always` (default) or `running` — `running` disables the button until the extension is up |
+| `primary` | render as the highlighted button |
+| `confirm` | confirmation prompt shown before running |
+| `description` | tooltip / help text |
+
+**Token substitution.** Any `{TOKEN}` in `url`, `command`, or `body` strings is resolved
+server-side before the button is rendered, so the page never has to know your config:
+
+- `{port}` — the managing proxy's port
+- `{url}` — the managing proxy's base URL
+- `{name}`, `{dir}`, `{path}` — this extension's name, directory name, and absolute path
+- **any `config` key**, e.g. `{CANVAS_PORT}` — the saved value, falling back to the
+  manifest default
+
+`open_url` actions render as plain `<a target="_blank">` links with the URL already
+resolved, so they never trip a popup blocker. The other two call
+`POST /extensions/<name>/action` with `{"action_id": "..."}`; `run_command` output is
+shown in the log pane, `http_post` returns the status and a truncated body.
+
+

@@ -35,6 +35,31 @@
   button.primary { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
   .empty { color:var(--muted); font-size:14px; padding:16px 0; }
 
+  /* ── manifest action buttons ─────────────────────────────────────────── */
+  .ext-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  a.act, button.act {
+    font:inherit; font-size:13px; padding:5px 12px; border:1px solid var(--line);
+    border-radius:7px; background:var(--bg); color:var(--fg); cursor:pointer;
+    text-decoration:none; display:inline-flex; align-items:center; gap:6px; line-height:1.5;
+  }
+  a.act:hover, button.act:hover { border-color:var(--accent); color:var(--accent); }
+  a.act.primary, button.act.primary {
+    background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600;
+  }
+  a.act.primary:hover, button.act.primary:hover { filter:brightness(1.08); color:#fff; }
+  a.act.disabled, button.act.disabled {
+    opacity:.45; cursor:not-allowed; pointer-events:none;
+  }
+  .act .act-ico { font-size:12px; opacity:.85; }
+  .act-note { color:var(--muted); font-size:12px; margin-top:6px; }
+  .act-note code { background:var(--panel); padding:1px 5px; border-radius:4px; font-size:11px; }
+  .cfg-actions { border-top:1px solid var(--line); margin-top:16px; padding-top:14px; }
+  .cfg-actions h3 { margin:0 0 4px; font-size:12px; font-weight:650; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; }
+  .cfg-actions .act-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px; }
+  .cfg-actions .act-desc { color:var(--muted); font-size:12px; }
+  .cfg-actions pre { background:var(--code-bg); border:1px solid var(--line); border-radius:7px; padding:10px 12px; font-size:11.5px; line-height:1.5; overflow-x:auto; margin:10px 0 0; color:var(--muted); }
+  .act-out { background:var(--code-bg); border:1px solid var(--line); border-radius:7px; padding:10px 12px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; white-space:pre-wrap; margin-top:10px; max-height:200px; overflow:auto; }
+
   .modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,.42); display:none; align-items:center; justify-content:center; z-index:50; }
   .modal-overlay.open { display:flex; }
   .modal { background:var(--panel); border:1px solid var(--line); border-radius:12px; width:620px; max-width:94vw; max-height:86vh; overflow:auto; box-shadow:0 20px 60px rgba(0,0,0,.28); }
@@ -122,11 +147,65 @@ async function load() {
           </span>
         </div>
         <div class="desc">${esc(e.description || '')}</div>
+        ${renderActions(e)}
       </div>`;
     }).join('');
   } catch (err) {
     box.innerHTML = '<div class="empty">Error: ' + esc(err.message) + '</div>';
   }
+}
+
+const ACTION_ICONS = { open_url: '↗', http_post: '⇢', run_command: '▶' };
+
+function renderActions(e) {
+  const acts = e.actions || [];
+  if (!acts.length) return '';
+  const btns = acts.map(a => {
+    const cls = 'act' + (a.primary ? ' primary' : '') + (a.available ? '' : ' disabled');
+    const ico = `<span class="act-ico">${ACTION_ICONS[a.type] || '•'}</span>`;
+    const title = esc(a.description || (a.type === 'open_url' ? a.url : a.type));
+    const dis = a.available ? '' : ' aria-disabled="true"';
+    if (a.type === 'open_url') {
+      const href = a.available ? esc(a.url) : '#';
+      return `<a class="${cls}" href="${href}" target="_blank" rel="noopener" title="${title}"${dis}>${ico}${esc(a.label)}</a>`;
+    }
+    const oc = a.available ? ` onclick="runAction('${esc(e.name)}','${esc(a.id)}',this)"` : '';
+    return `<button class="${cls}" title="${title}"${oc}${dis}>${ico}${esc(a.label)}</button>`;
+  }).join('');
+  const hidden = acts.filter(a => !a.available).length;
+  const note = hidden
+    ? `<div class="act-note">${hidden} action${hidden > 1 ? 's' : ''} available once the extension is running.</div>`
+    : '';
+  return `<div class="ext-actions">${btns}</div>${note}`;
+}
+
+async function runAction(name, id, btn) {
+  const ext = exts.find(x => x.name === name) || {};
+  const a = (ext.actions || []).find(x => x.id === id) || {};
+  if (a.confirm && !confirm(a.confirm)) return;
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const r = await fetch('/extensions/' + encodeURIComponent(name) + '/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action_id: id })
+    });
+    const j = await r.json();
+    if (j.ok && j.url) { window.open(j.url, '_blank', 'noopener'); }
+    else if (!j.ok) { alert(j.error || 'action failed'); }
+    else if (j.output) { showActionOutput(name, j.output); }
+    else { setTimeout(load, 600); }
+  } catch (err) {
+    alert('action failed: ' + err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+function showActionOutput(name, output) {
+  document.getElementById('logTitle').textContent = 'Action output — ' + name;
+  document.getElementById('logPane').textContent = output || '(no output)';
+  document.getElementById('logModal').classList.add('open');
 }
 
 async function runExt(name) {
@@ -175,6 +254,7 @@ async function openCfg(name) {
       `<textarea id="cfg_file">${esc(j.config_file_content || '')}</textarea></div>`;
   }
   if (!html) html = '<div class="empty">This extension has no configurable settings.</div>';
+  html += renderCfgActions(j, name);
   body.innerHTML = html;
   cmEditor = null;
   const modal = document.getElementById('cfgModal');
@@ -185,6 +265,39 @@ async function openCfg(name) {
     // CodeMirror can't measure inside display:none — re-measure once the modal is laid out.
     requestAnimationFrame(() => requestAnimationFrame(() => { if (cmEditor) cmEditor.refresh(); }));
   }
+}
+
+function renderCfgActions(j, name) {
+  const ext = exts.find(x => x.name === name) || {};
+  const acts = ext.actions || [];
+  const rows = acts.map(a => {
+    const cls = 'act' + (a.primary ? ' primary' : '') + (a.available ? '' : ' disabled');
+    const ico = `<span class="act-ico">${ACTION_ICONS[a.type] || '•'}</span>`;
+    const desc = a.description ? `<span class="act-desc">${esc(a.description)}</span>` : '';
+    if (a.type === 'open_url') {
+      const href = a.available ? esc(a.url) : '#';
+      return `<div class="act-row"><a class="${cls}" href="${href}" target="_blank" rel="noopener">${ico}${esc(a.label)}</a>${desc}</div>`;
+    }
+    const oc = a.available ? ` onclick="runAction('${esc(name)}','${esc(a.id)}',this)"` : '';
+    return `<div class="act-row"><button class="${cls}"${oc}>${ico}${esc(a.label)}</button>${desc}</div>`;
+  }).join('');
+
+  const example = [
+    'actions:',
+    '  - id: open',
+    '    label: "Open ' + (ext.name || 'App') + '"',
+    '    type: open_url            # open_url | http_post | run_command',
+    '    url: "http://localhost:{CANVAS_PORT}"',
+    '    when: running             # always | running',
+    '    primary: true',
+  ].join('\n');
+
+  return `<div class="cfg-actions">
+    <h3>Actions</h3>
+    <div class="act-desc">Buttons defined by the <code>actions:</code> list in this extension's <code>extension.yaml</code>. <code>{TOKENS}</code> are filled from the config above (e.g. <code>{CANVAS_PORT}</code>), plus <code>{port}</code>, <code>{url}</code>, <code>{name}</code>, <code>{path}</code>.</div>
+    ${rows || '<div class="act-desc" style="margin-top:8px">No actions defined yet — add one to the manifest:</div>'}
+    <pre>${esc(example)}</pre>
+  </div>`;
 }
 
 async function saveCfg() {
