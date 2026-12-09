@@ -10972,6 +10972,10 @@ if FLASK_OK:
         return _cors_response({
             "name": name, "config": m["config"], "values": _ext_read_env(name),
             "config_file": m.get("config_file"), "config_file_content": cf_content,
+            # Actions are resolved here (not read from the page's cached list) so the
+            # Configure dialog always reflects the manifest on disk.
+            "actions": _ext_resolve_actions(m),
+            "running": _ext_is_running(name),
         })
 
     @app.route("/extensions/<name>/config", methods=["POST"])

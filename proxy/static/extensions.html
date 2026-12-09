@@ -254,7 +254,9 @@ async function openCfg(name) {
       `<textarea id="cfg_file">${esc(j.config_file_content || '')}</textarea></div>`;
   }
   if (!html) html = '<div class="empty">This extension has no configurable settings.</div>';
-  html += renderCfgActions(j, name);
+  // Actions go at the TOP of the dialog — otherwise they sit below the 60vh YAML
+  // editor and look like they don't exist.
+  html = renderCfgActions(j, name) + html;
   body.innerHTML = html;
   cmEditor = null;
   const modal = document.getElementById('cfgModal');
@@ -269,7 +271,9 @@ async function openCfg(name) {
 
 function renderCfgActions(j, name) {
   const ext = exts.find(x => x.name === name) || {};
-  const acts = ext.actions || [];
+  // Prefer the actions the server just resolved for this dialog; fall back to the
+  // cached list only if an older proxy didn't send them.
+  const acts = (j && Array.isArray(j.actions)) ? j.actions : (ext.actions || []);
   const rows = acts.map(a => {
     const cls = 'act' + (a.primary ? ' primary' : '') + (a.available ? '' : ' disabled');
     const ico = `<span class="act-ico">${ACTION_ICONS[a.type] || '•'}</span>`;
