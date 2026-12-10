@@ -1389,13 +1389,19 @@ def _check_db_owner():
 
 
 def _write_user_templates(cat: Dict) -> None:
-    """Persist the user template catalogue (overwrites the file)."""
+    """Persist the user template catalogue while preserving per-model defaults."""
     import yaml
     d = os.path.dirname(USER_TEMPLATES_PATH)
     if d:
         os.makedirs(d, exist_ok=True)
-    with open(USER_TEMPLATES_PATH, "w", encoding="utf-8") as f:
-        yaml.safe_dump({"templates": cat}, f, sort_keys=False, allow_unicode=True)
+    defaults = _templates.load_model_defaults(USER_TEMPLATES_PATH)
+    payload = {"templates": cat}
+    if defaults:
+        payload["model_defaults"] = defaults
+    tmp = USER_TEMPLATES_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        yaml.safe_dump(payload, f, sort_keys=False, allow_unicode=True)
+    os.replace(tmp, USER_TEMPLATES_PATH)
 
 
 # Sampling defaults (per-model overrides live in config `models:`)
@@ -5320,7 +5326,15 @@ def _query_model_impl(messages: list, system: str = None, temperature: float = N
     msgs = []
     if system:
         msgs.append({"role": "system", "content": system})
-    for m in trimmed:
+    # Only keep reasoning/thinking on assistant messages in the CURRENT turn
+    # (after the latest user message, i.e. mid-tool-loop). Completed prior turns
+    # have their reasoning stripped so old thinking traces don't bloat every
+    # subsequent request (matches DeepSeek / Anthropic / OpenCode behavior).
+    last_user_idx = -1
+    for _idx, _m in enumerate(trimmed):
+        if _m.get("role") == "user":
+            last_user_idx = _idx
+    for _idx, m in enumerate(trimmed):
             # Preserve the RAW content (str OR OpenAI multimodal array). Flattening
             # via _extract_text here is what silently turned images into "[IMAGE: url]"
             # text — the vision model never saw the image. _extract_text is still used
@@ -5331,15 +5345,14 @@ def _query_model_impl(messages: list, system: str = None, temperature: float = N
             # a follow-up tool result with its call (critical for multi-turn tool
             # use in Pi). Dropping this is what broke tool calls → "None".
             if m.get("role") == "assistant":
-                # Preserve reasoning/thinking so reasoning models (GLM/DeepSeek/
-                # Kimi) can continue multi-step tool calls. Dropping this is what
-                # causes the early-stop right after a tool result: the model loses
-                # its "next step" context and finalizes the turn. Opt-out via the
-                # per-model `strip_reasoning: true` key (handled in _query_openrouter).
-                if m.get("reasoning"):
-                    new_m[_reasoning_transport(MODEL)["field"]] = m["reasoning"]
-                if m.get("thinking"):
-                    new_m["thinking"] = m["thinking"]
+                # Preserve reasoning/thinking ONLY within the active turn so
+                # reasoning models (GLM/DeepSeek/Kimi) can continue multi-step
+                # tool calls without replaying 100s of KB from older turns.
+                if _idx > last_user_idx:
+                    if m.get("reasoning"):
+                        new_m[_reasoning_transport(MODEL)["field"]] = m["reasoning"]
+                    if m.get("thinking"):
+                        new_m["thinking"] = m["thinking"]
                 if m.get("tool_calls"):
                     new_m["tool_calls"] = m["tool_calls"]
             # Preserve tool_call_id (and optional name) on tool messages — the
@@ -11529,11 +11542,14 @@ if FLASK_OK:
         _apply_models_dev_context(name, model)
         _persist_model(model, name)
         _persist_backend_provider(name)
-        if (CONFIG_DATA.get("model_template") or ""):
-            _persist_model_template("")
+        _target_tpl = _templates.get_default_template(
+            model, USER_TEMPLATES_PATH, _templates.default_templates_path(REPO_ROOT)
+        )
+        if (CONFIG_DATA.get("model_template") or "") != _target_tpl:
+            _persist_model_template(_target_tpl)
             _force_config_reload()
-        print(f"  [PROVIDER-ACTIVATE] -> {name}/{model} (backend={MNEME_BACKEND})", flush=True)
-        return _cors_response({"ok": True, "provider": name, "model": model, "backend": MNEME_BACKEND})
+        print(f"  [PROVIDER-ACTIVATE] -> {name}/{model} (backend={MNEME_BACKEND}, template={_target_tpl or 'default'})", flush=True)
+        return _cors_response({"ok": True, "provider": name, "model": model, "backend": MNEME_BACKEND, "template": _target_tpl})
 
     @app.route("/models/switch", methods=["POST"])
     def models_switch():
@@ -11549,14 +11565,16 @@ if FLASK_OK:
         os.environ["MNEME_MODEL"] = model
         _apply_models_dev_context(os.environ.get("MNEME_PROVIDER", ""), model)
         persisted = _persist_model(model, os.environ.get("MNEME_PROVIDER", ""))
-        # Templates are optional and only for models that need specific settings
-        # (e.g. Muse on Ollama). A switch therefore falls back to the default
-        # (no-template) settings rather than carrying a mismatched template over.
-        if (CONFIG_DATA.get("model_template") or ""):
-            _persist_model_template("")
+        # Auto-apply the model's bound default template if one is set, otherwise
+        # fall back to no-template defaults so a previous model's template never leaks.
+        _target_tpl = _templates.get_default_template(
+            model, USER_TEMPLATES_PATH, _templates.default_templates_path(REPO_ROOT)
+        )
+        if (CONFIG_DATA.get("model_template") or "") != _target_tpl:
+            _persist_model_template(_target_tpl)
             _force_config_reload()
-        print(f"  [MODEL-SWITCH] -> {model} (persisted={persisted})", flush=True)
-        return _cors_response({"ok": True, "model": model, "persisted": persisted})
+        print(f"  [MODEL-SWITCH] -> {model} (persisted={persisted}, template={_target_tpl or 'default'})", flush=True)
+        return _cors_response({"ok": True, "model": model, "persisted": persisted, "template": _target_tpl})
 
     # ── Decision (classifier) models over HTTP — for extensions like the swarm ──
     @app.route("/decide", methods=["POST"])
@@ -12066,13 +12084,17 @@ if FLASK_OK:
     def templates_ui():
         return _serve_html(_TEMPLATES_HTML_PATH, "TEMPLATES-UI")
 
-    def _template_record(name, shipped, user):
+    def _template_record(name, shipped, user, model_defaults=None):
         tpl = user.get(name, shipped.get(name))
         mf = tpl.get("modelfile") or {}
+        md = model_defaults or {}
+        default_for = sorted([m for m, t in md.items() if t == name])
         return {
             "name": name,
             "user": name in user,
             "active": (CONFIG_DATA.get("model_template") or "") == name,
+            "is_default": bool(MODEL and md.get(MODEL) == name),
+            "default_for": default_for,
             "description": tpl.get("description", ""),
             "notes": tpl.get("notes", ""),
             "has_modelfile": bool(mf),
@@ -12088,10 +12110,50 @@ if FLASK_OK:
         try:
             shipped = _templates.load_templates(_templates.default_templates_path(REPO_ROOT))
             user = _templates.load_templates(USER_TEMPLATES_PATH)
-            recs = [_template_record(n, shipped, user) for n in sorted(set(shipped) | set(user))]
-            return _cors_response({"templates": recs, "user_path": USER_TEMPLATES_PATH})
+            md = _templates.load_model_defaults(USER_TEMPLATES_PATH)
+            recs = [_template_record(n, shipped, user, md) for n in sorted(set(shipped) | set(user))]
+            return _cors_response({
+                "templates": recs,
+                "user_path": USER_TEMPLATES_PATH,
+                "current_model": MODEL,
+                "model_defaults": md,
+            })
         except Exception as e:
             return _cors_response({"error": str(e)}, status=500)
+
+    @app.route("/templates/default", methods=["POST"])
+    def templates_default():
+        """Toggle or set the per-model default template binding.
+        Body: {name: '<tpl>' or '', model?: '<model_id>'}.
+        When binding a template as default for the currently active model, also
+        activates it immediately."""
+        data = request.get_json(force=True, silent=True) or {}
+        name = (data.get("name") or "").strip()
+        target_model = (data.get("model") or MODEL or "").strip()
+        if not target_model:
+            return _cors_response({"error": "no active model"}, status=400)
+        if name:
+            shipped = _templates.load_templates(_templates.default_templates_path(REPO_ROOT))
+            user = _templates.load_templates(USER_TEMPLATES_PATH)
+            if name not in shipped and name not in user:
+                return _cors_response({"error": f"no template {name!r}"}, status=404)
+        try:
+            defaults = _templates.set_default_template(target_model, name, USER_TEMPLATES_PATH)
+        except _templates.TemplateError as e:
+            return _cors_response({"error": str(e)}, status=400)
+        except Exception as e:
+            return _cors_response({"error": str(e)}, status=500)
+        # If setting a default for the active model, apply it immediately.
+        if target_model == MODEL and name and (CONFIG_DATA.get("model_template") or "") != name:
+            _persist_model_template(name)
+            _force_config_reload()
+        return _cors_response({
+            "ok": True,
+            "model": target_model,
+            "template": name,
+            "model_defaults": defaults,
+            "active": CONFIG_DATA.get("model_template") or "",
+        })
 
     @app.route("/templates/save", methods=["POST"])
     def templates_save():

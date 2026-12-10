@@ -93,6 +93,77 @@ def _load_file(path: Optional[str]) -> Dict[str, Any]:
     return (data.get("templates") or {})
 
 
+def load_model_defaults(user_path: Optional[str]) -> Dict[str, str]:
+    """Load per-model default template bindings ({model_id: template_name}) from
+    the user templates file. Returns {} when absent/empty."""
+    if not user_path or not os.path.exists(user_path):
+        return {}
+    if yaml is None:
+        return {}
+    with open(user_path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    raw = data.get("model_defaults") or {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k).strip(): str(v).strip() for k, v in raw.items()
+            if str(k).strip() and str(v).strip()}
+
+
+def get_default_template(model: str, user_path: Optional[str],
+                         shipped_path: Optional[str] = None) -> str:
+    """Return the bound default template name for ``model`` (or '' if none or
+    if the bound template no longer exists)."""
+    if not model:
+        return ""
+    defaults = load_model_defaults(user_path)
+    tpl_name = defaults.get(model.strip(), "")
+    if not tpl_name:
+        return ""
+    if shipped_path is not None or user_path is not None:
+        cat = load_templates(shipped_path, user_path)
+        if tpl_name not in cat:
+            return ""
+    return tpl_name
+
+
+def set_default_template(model: str, template_name: str,
+                         user_path: Optional[str]) -> Dict[str, str]:
+    """Bind or clear the default template for ``model`` in ``user_path``.
+    Preserves existing ``templates`` in the file. Returns the updated map."""
+    if not user_path:
+        raise TemplateError("user templates path is not configured")
+    if yaml is None:
+        raise TemplateError("PyYAML is required for model templates")
+    model = (model or "").strip()
+    if not model:
+        raise TemplateError("model name is required")
+    data: Dict[str, Any] = {}
+    if os.path.exists(user_path):
+        with open(user_path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        data = {}
+    defaults = {str(k).strip(): str(v).strip()
+                for k, v in (data.get("model_defaults") or {}).items()
+                if str(k).strip() and str(v).strip()}
+    tpl = (template_name or "").strip()
+    if tpl:
+        defaults[model] = tpl
+    else:
+        defaults.pop(model, None)
+    data["model_defaults"] = defaults
+    if "templates" not in data:
+        data["templates"] = {}
+    d = os.path.dirname(user_path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = user_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
+    os.replace(tmp, user_path)
+    return defaults
+
+
 def load_templates(path: Optional[str] = None,
                    user_path: Optional[str] = None) -> Dict[str, Any]:
     """Load the template catalogue — shipped file merged with user overrides.

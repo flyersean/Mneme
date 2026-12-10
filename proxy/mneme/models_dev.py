@@ -187,9 +187,10 @@ def output_cap(pid, mid):
 
 
 def mandates_reasoning(pid, mid):
-    """True if the model MANDATES reasoning (can't be disabled) per models.dev:
-    reasoning:true AND reasoning_options is effort-type (not toggle). Returns None
-    when the model isn't found (caller falls back to slug matching for relays)."""
+    """True if the model MANDATES reasoning (can't be disabled) per models.dev,
+    False if it explicitly supports disabling reasoning (reasoning:false, toggle,
+    or effort list containing 'none'), or None when uncertain (caller falls back
+    to slug matching + HTTP 400 self-heal)."""
     m = model(pid, mid)
     if m is None and isinstance(mid, str) and "/" in mid:
         vendor, _, rest = mid.partition("/")
@@ -199,7 +200,15 @@ def mandates_reasoning(pid, mid):
     if not m.get("reasoning"):
         return False
     opts = m.get("reasoning_options") or []
-    return any(o.get("type") == "effort" for o in opts)
+    for o in opts:
+        if o.get("type") == "toggle":
+            return False
+        if o.get("type") == "effort" and "none" in (o.get("values") or []):
+            return False
+    # Effort-only models in models.dev (e.g. Gemini Neon) often still accept
+    # reasoning:{enabled:false}. Return None so the caller uses its known-forced
+    # slug list and HTTP 400 self-heal instead of forcing a thinking budget.
+    return None
 
 
 def models_list(pid):

@@ -290,5 +290,39 @@ class TestUserMerge(unittest.TestCase):
         self.assertEqual(merged, shipped)
 
 
+class TestModelDefaults(unittest.TestCase):
+    def test_set_get_clear_default_template(self):
+        with tempfile.TemporaryDirectory() as td:
+            up = os.path.join(td, "templates.yaml")
+            self.assertEqual(T.get_default_template("~google/gemini-neon-latest", up, CATALOGUE), "")
+            # Bind to a shipped template
+            defaults = T.set_default_template("~google/gemini-neon-latest", "muse-glimmer", up)
+            self.assertEqual(defaults, {"~google/gemini-neon-latest": "muse-glimmer"})
+            self.assertEqual(T.get_default_template("~google/gemini-neon-latest", up, CATALOGUE), "muse-glimmer")
+            # Unbound model returns ""
+            self.assertEqual(T.get_default_template("minimax/minimax-m2", up, CATALOGUE), "")
+            # Clear binding
+            defaults = T.set_default_template("~google/gemini-neon-latest", "", up)
+            self.assertEqual(defaults, {})
+            self.assertEqual(T.get_default_template("~google/gemini-neon-latest", up, CATALOGUE), "")
+
+    def test_stale_default_template_returns_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            up = os.path.join(td, "templates.yaml")
+            T.set_default_template("m", "nonexistent-tpl", up)
+            self.assertEqual(T.get_default_template("m", up, CATALOGUE), "")
+
+    def test_set_default_preserves_user_templates(self):
+        import yaml
+        with tempfile.TemporaryDirectory() as td:
+            up = os.path.join(td, "templates.yaml")
+            with open(up, "w") as f:
+                yaml.safe_dump({"templates": {"my-neon": {
+                    "description": "Neon fast", "sampling": {"reasoning_enabled": 0}}}}, f)
+            T.set_default_template("~google/gemini-neon-latest", "my-neon", up)
+            self.assertIn("my-neon", T.load_templates(None, up))
+            self.assertEqual(T.get_default_template("~google/gemini-neon-latest", up, CATALOGUE), "my-neon")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

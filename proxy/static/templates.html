@@ -29,6 +29,13 @@
   .btn:hover { border-color:var(--accent); }
   .btn.danger:hover { border-color:var(--danger); color:var(--danger); }
   .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .btn.default-off { background:#1d4ed8; color:#fff; border-color:#1d4ed8; }
+  .btn.default-off:hover { background:#1e40af; border-color:#1e40af; }
+  .btn.default-on { background:#2e7d32; color:#fff; border-color:#2e7d32; }
+  .btn.default-on:hover { background:#1b5e20; border-color:#1b5e20; }
+  .badge.default-for { background:rgba(46,125,50,.15); border-color:#2e7d32; color:#2e7d32; }
+  .model-pill { font-size:12px; color:var(--muted); margin-left:auto; }
+  .model-pill code { color:var(--fg); }
   .editor { margin-top:20px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; display:none; }
   .editor.open { display:block; }
   .editor label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
@@ -50,6 +57,7 @@
 <body>
 <header>
   <h1>Model templates</h1>
+  <span class="model-pill" id="currentModelPill"></span>
 </header>
 <nav class="mneme-nav"></nav>
 <main>
@@ -97,10 +105,32 @@
 <script>
 let templates = [];
 let editingName = null;
+let currentModel = '';
 
 function setMsg(t, ok) {
   const m = document.getElementById('msg');
   m.textContent = t; m.className = ok ? 'ok' : 'err';
+}
+
+async function toggleDefault(name, currentlyDefault) {
+  const next = currentlyDefault ? '' : name;
+  setMsg(next ? ('Setting ' + next + ' as default for ' + currentModel + '…')
+              : ('Clearing default template for ' + currentModel + '…'), true);
+  try {
+    const r = await fetch('/templates/default', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: next, model: currentModel })
+    });
+    const j = await r.json();
+    if (j.ok) {
+      setMsg(next ? ('Default for ' + j.model + ': ' + next + ' (active)')
+                  : ('Cleared default template for ' + j.model), true);
+      await load();
+    } else {
+      setMsg('Default update failed: ' + (j.error || 'unknown'), false);
+    }
+  } catch (e) { setMsg('Default update failed: ' + e.message, false); }
 }
 
 async function useTemplate(name) {
@@ -109,7 +139,7 @@ async function useTemplate(name) {
     const r = await fetch('/templates/activate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
     const j = await r.json();
     if (j.ok) {
-      setMsg('Active template: ' + name + (j.restart_required ? ' (needs restart)' : ' (applied — no restart)'), true);
+      setMsg('Active template: ' + (name || '(default)') + (j.restart_required ? ' (needs restart)' : ' (applied — no restart)'), true);
       await load();
     } else {
       setMsg('Activate failed: ' + (j.error || 'unknown'), false);
@@ -121,6 +151,9 @@ async function load() {
   const r = await fetch('/templates/data');
   const j = await r.json();
   templates = j.templates || [];
+  currentModel = j.current_model || '';
+  const pill = document.getElementById('currentModelPill');
+  pill.innerHTML = currentModel ? ('Current model: <code>' + esc(currentModel) + '</code>') : '';
   const rows = document.getElementById('rows');
   const anyActive = templates.some(t => t.active);
   const defaultRow = `<tr>
@@ -135,7 +168,18 @@ async function load() {
     tags.push(t.user ? '<span class="badge user">user</span>' : '<span class="badge">shipped</span>');
     if (t.has_modelfile) tags.push('<span class="badge mf">modelfile</span>');
     if (t.active) tags.push('<span class="badge active">active</span>');
+    if (t.default_for && t.default_for.length) {
+      tags.push(`<span class="badge default-for" title="Default for: ${esc(t.default_for.join(', '))}">✓ default (${t.default_for.length})</span>`);
+    }
     const actions = [];
+    if (currentModel) {
+      const cls = t.is_default ? 'btn default-on' : 'btn default-off';
+      const lbl = t.is_default ? '✓ Default' : 'Set default';
+      const title = t.is_default
+        ? ('Active default for ' + currentModel + ' — click to clear')
+        : ('Set as default template for ' + currentModel);
+      actions.push(`<button class="${cls}" title="${esc(title)}" onclick="toggleDefault('${t.name}', ${t.is_default ? 'true' : 'false'})">${lbl}</button>`);
+    }
     if (!t.active) actions.push(`<button class="btn primary" onclick="useTemplate('${t.name}')">Use</button>`);
     actions.push(`<button class="btn" onclick="edit('${t.name}')">Edit</button>`);
     actions.push(`<button class="btn" onclick="exportOne('${t.name}')">Export</button>`);
