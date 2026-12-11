@@ -2339,14 +2339,18 @@ def _now():
 
 def _retrieve_relevant_tools(query):
     """Top tools whose embedding is close enough to `query`. List of tuples."""
-    if embed is None or db is None:
+    if db is None or not query or not str(query).strip():
+        return []
+    # Check SQLite before calling embed(): when no custom tools exist (the common
+    # case), skip the embedding call completely.
+    rows = db.execute(
+        "SELECT name, description, problem_type, script_path, embedding FROM tools WHERE retired=0 AND embedding IS NOT NULL"
+    ).fetchall()
+    if not rows or embed is None:
         return []
     qv = embed(query)
     if qv is None:
         return []
-    rows = db.execute(
-        "SELECT name, description, problem_type, script_path, embedding FROM tools WHERE retired=0 AND embedding IS NOT NULL"
-    ).fetchall()
     scored = []
     for name, desc, ptype, path, emb in rows:
         if not emb:

@@ -19,7 +19,7 @@ Key patterns from raw-k-cache preserved:
 Dependencies: ollama, requests, numpy, faiss-cpu
 """
 
-import json, os, re, collections, sqlite3, sys, threading, time, uuid, struct, queue, ast, shlex, shutil, logging
+import json, os, re, collections, hashlib, sqlite3, sys, threading, time, uuid, struct, queue, ast, shlex, shutil, logging
 import atexit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -2548,6 +2548,11 @@ _MANDATORY_REASONING_MODELS = ("glm-5.3", "glm-5", "glm-4.7", "glm-4.6",
 # so brand-new models not yet in models.dev never fail twice.
 _RUNTIME_MANDATORY_REASONING = set()
 
+# Models discovered at runtime to reject mid-conversation system messages
+# (via HTTP 400 self-heal, e.g. Mistral chat templates), so we automatically
+# hoist system messages to the head on retry and all subsequent turns.
+_RUNTIME_HEAD_ONLY_SYSTEM = set()
+
 # Reasoning budget applied to a mandatory-reasoning model when a call asks for
 # NO reasoning (no_reasoning=True) — e.g. the terse yes/no self-report in
 # _ask_reusable_strategy. Small enough to keep the call cheap, big enough not to
@@ -3516,12 +3521,31 @@ def _embed_single(text: str) -> np.ndarray:
         v = v[:DIM] if v.shape[0] > DIM else np.pad(v, (0, DIM - v.shape[0]))
     return v / (np.linalg.norm(v) + 1e-8)
 
-def embed(text: str):
+_EMBED_CACHE_MAX = 256
+_EMBED_CACHE = collections.OrderedDict()  # (embed_model, dim, sha256) -> normalized float32 vec
+_EMBED_CACHE_LOCK = threading.Lock()
+
+
+def _clear_embed_cache():
+    """Clear the in-memory embedding LRU cache (used by tests / model changes)."""
+    with _EMBED_CACHE_LOCK:
+        _EMBED_CACHE.clear()
+
+
+def _embed_cache_key(text: str):
+    return (EMBED_MODEL, DIM, hashlib.sha256(text.encode("utf-8", errors="replace")).digest())
+
+
+def embed(text: str, *, bypass_cache: bool = False):
     """Embed text via EMBED_MODEL with chunk+pool for long input.
 
     - Short text (<= CHUNK_CHARS): single embedding call.
     - Long text: split into overlapping windows, embed each, mean-pool to
       a single 1024-dim centroid.
+    - Reuses a bounded in-memory LRU cache keyed by (EMBED_MODEL, DIM, sha256(text))
+      so the same user query isn't re-embedded across build_context, tool injection,
+      skill selection, and post-turn checks (nor identical strategy texts).
+      Pass bypass_cache=True for live health probes.
     - On ANY failure (empty text, Ollama down, model missing, bad JSON) returns
       None — NOT a zero vector. A zero vector was silently unretrievable; None
       is an explicit "not embedded" signal so callers can mark the chunk
@@ -3529,18 +3553,31 @@ def embed(text: str):
     """
     if not text or not text.strip():
         return None
+    _ckey = None if bypass_cache else _embed_cache_key(text)
+    if _ckey is not None:
+        with _EMBED_CACHE_LOCK:
+            _cached = _EMBED_CACHE.get(_ckey)
+            if _cached is not None:
+                _EMBED_CACHE.move_to_end(_ckey)
+                return _cached.copy()
     try:
         chunks = chunk_text(text)
         if len(chunks) == 1:
             _v = _embed_single(chunks[0])
             _set_status("embed", True)
-            return _v
-        vecs = [_embed_single(c) for c in chunks]
-        pooled = pool_embeddings(vecs)
-        print(f"  [EMBED] chunked {len(text)} chars into {len(chunks)} windows "
-              f"-> pooled centroid", flush=True)
-        _set_status("embed", True)
-        return pooled
+        else:
+            vecs = [_embed_single(c) for c in chunks]
+            _v = pool_embeddings(vecs)
+            print(f"  [EMBED] chunked {len(text)} chars into {len(chunks)} windows "
+                  f"-> pooled centroid", flush=True)
+            _set_status("embed", True)
+        if _ckey is not None and _v is not None:
+            with _EMBED_CACHE_LOCK:
+                _EMBED_CACHE[_ckey] = _v.copy()
+                _EMBED_CACHE.move_to_end(_ckey)
+                while len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
+                    _EMBED_CACHE.popitem(last=False)
+        return _v
     except Exception as e:
         print(f"  [EMBED][ERROR] {type(e).__name__}: {e} — returning None (pending_embed)",
               flush=True)
@@ -4818,6 +4855,44 @@ def _result_score(result) -> int:
             + 50 * len(result.get("tool_calls") or []))
 
 
+def _has_mid_system(msgs: list) -> bool:
+    """True if any role=='system' message appears after a non-system message."""
+    seen_non_sys = False
+    for m in msgs:
+        if m.get("role") == "system":
+            if seen_non_sys:
+                return True
+        else:
+            seen_non_sys = True
+    return False
+
+
+def _hoist_system_messages(msgs: list) -> list:
+    """Move all role=='system' messages to the front, preserving relative order.
+    Used only as a compatibility fallback for endpoints whose chat template
+    rejects mid-conversation system messages (e.g. Mistral HTTP 400)."""
+    return ([m for m in msgs if m.get("role") == "system"]
+            + [m for m in msgs if m.get("role") != "system"])
+
+
+def _is_mid_system_error(err_text: str) -> bool:
+    """True if an HTTP 400 error body indicates the provider rejected a
+    mid-conversation system message."""
+    lo = (err_text or "").lower()
+    if "system" not in lo:
+        return False
+    return any(k in lo for k in (
+        "unexpected role",
+        "after role",
+        "must be first",
+        "at the beginning",
+        "only allowed at",
+        "conversation roles",
+        "system message",
+        "system role",
+    ))
+
+
 def _query_openrouter(msgs, opts, tools=None, format_schema=None,
                       max_tokens=-1, timeout=None, model=None, no_reasoning=False) -> dict:
     """Send to OpenRouter's OpenAI-compatible /chat/completions. Returns the same
@@ -4832,6 +4907,8 @@ def _query_openrouter(msgs, opts, tools=None, format_schema=None,
     _mset = (CONFIG_DATA.get("models", {}) or {}).get(_model, {}) or {}
     if isinstance(_mset, dict) and _mset.get("strip_reasoning"):
         msgs = _strip_history_reasoning(msgs)
+    if str(_model).strip().lower() in _RUNTIME_HEAD_ONLY_SYSTEM and _has_mid_system(msgs):
+        msgs = _hoist_system_messages(msgs)
     msgs = _serialize_tool_call_arguments(msgs)
     if timeout is None: timeout = CHAT_TIMEOUT
     payload = {
@@ -4994,6 +5071,26 @@ def _query_openrouter(msgs, opts, tools=None, format_schema=None,
                     "status_code": r.status_code, "retry_after": _parse_retry_after(r.headers)}
         if obj.get("error"):
             _err = obj["error"]
+            if ((r.status_code == 400 or _err.get("code") == 400)
+                    and _has_mid_system(payload.get("messages") or [])
+                    and _is_mid_system_error(json.dumps(_err))):
+                _RUNTIME_HEAD_ONLY_SYSTEM.add(str(_model).strip().lower())
+                payload["messages"] = _hoist_system_messages(payload["messages"])
+                print(f"  [SELF-HEAL] {_model} rejects mid-conversation system messages (HTTP 400) — hoisting to head and retrying once", flush=True)
+                try:
+                    r = requests.post(f"{OR_BASE_URL}/chat/completions", headers=_or_headers(),
+                                      json=payload, timeout=(CONNECT_TIMEOUT, _ns_timeout))
+                    obj = r.json()
+                except requests.exceptions.RequestException as e:
+                    print(f"  [GRIND-GUARD] OpenRouter retry failed ({type(e).__name__}: {e}) — aborting", flush=True)
+                    return {"content": "", "thinking": "", "tool_calls": [], "eval_count": 0,
+                            "done_reason": "timeout"}
+                except ValueError:
+                    return {"content": "", "thinking": "", "tool_calls": [], "eval_count": 0,
+                            "done_reason": "error", "error_type": f"http_{r.status_code}",
+                            "status_code": r.status_code, "retry_after": _parse_retry_after(r.headers)}
+        if obj.get("error"):
+            _err = obj["error"]
             _meta = _err.get("metadata") or {}
             _etype = _meta.get("error_type", "unmapped")
             print(f"  [GRIND-GUARD] OpenRouter error ({_etype} {_err.get('code', '')}: "
@@ -5061,7 +5158,7 @@ def _query_openrouter(msgs, opts, tools=None, format_schema=None,
     if r.status_code != 200:
         _err_body = ""
         try:
-            _err_body = r.text[:400]
+            _err_body = r.text[:1000]
         except Exception:
             pass
         # Self-heal HTTP 400 caused by sending `reasoning: {enabled: false}` or
@@ -5091,6 +5188,27 @@ def _query_openrouter(msgs, opts, tools=None, format_schema=None,
                 except requests.exceptions.RequestException as e:
                     print(f"  [GRIND-GUARD] OpenRouter retry failed ({type(e).__name__}: {e}) — aborting", flush=True)
                     return {"content": "", "thinking": "", "tool_calls": [], "eval_count": 0, "done_reason": "timeout"}
+                if r.status_code != 200:
+                    try:
+                        _err_body = r.text[:1000]
+                    except Exception:
+                        pass
+        # Self-heal HTTP 400 caused by strict chat templates (e.g. Mistral)
+        # rejecting a mid-conversation system message. Remember this model,
+        # hoist system messages to the head, and retry once automatically.
+        if (r.status_code == 400
+                and _has_mid_system(payload.get("messages") or [])
+                and _is_mid_system_error(_err_body)):
+            _RUNTIME_HEAD_ONLY_SYSTEM.add(str(_model).strip().lower())
+            payload["messages"] = _hoist_system_messages(payload["messages"])
+            print(f"  [SELF-HEAL] {_model} rejects mid-conversation system messages (HTTP 400) — hoisting to head and retrying once", flush=True)
+            try:
+                r = requests.post(f"{OR_BASE_URL}/chat/completions", headers=_or_headers(),
+                                  json=payload, stream=True, timeout=(CONNECT_TIMEOUT, _stale))
+                r.encoding = "utf-8"
+            except requests.exceptions.RequestException as e:
+                print(f"  [GRIND-GUARD] OpenRouter retry failed ({type(e).__name__}: {e}) — aborting", flush=True)
+                return {"content": "", "thinking": "", "tool_calls": [], "eval_count": 0, "done_reason": "timeout"}
         if r.status_code != 200:
             try:
                 _err_body = r.text[:300]
@@ -5315,14 +5433,16 @@ def _query_model_impl(messages: list, system: str = None, temperature: float = N
     if max_tokens is None: max_tokens = -1  # let Ollama decide
     if timeout is None: timeout = OLLAMA_CHAT_TIMEOUT if not use_openai else CHAT_TIMEOUT  # backend-aware fail-fast (was 600s default)
     
-    # Trim to last MAX_HISTORY_MESSAGES, but always keep the system prompt (first message if system role)
+    # Trim to last MAX_HISTORY_MESSAGES, keeping all system messages in place
+    # (preserving mid-conversation injected context right before the last user
+    # message so the [fixed system + history] prefix stays cacheable).
     trimmed = list(messages)
     if len(trimmed) > MAX_HISTORY_MESSAGES:
-        first = trimmed[0] if trimmed[0].get("role") == "system" else None
-        rest = [m for m in trimmed if m.get("role") != "system"] if first else trimmed
-        trimmed = rest[-(MAX_HISTORY_MESSAGES - (1 if first else 0)):]
-        if first:
-            trimmed.insert(0, first)
+        sys_idxs = {i for i, m in enumerate(trimmed) if m.get("role") == "system"}
+        nonsys_idxs = [i for i, m in enumerate(trimmed) if m.get("role") != "system"]
+        keep_n = max(1, MAX_HISTORY_MESSAGES - len(sys_idxs))
+        keep_idxs = sys_idxs | set(nonsys_idxs[-keep_n:])
+        trimmed = [m for i, m in enumerate(trimmed) if i in keep_idxs]
     msgs = []
     if system:
         msgs.append({"role": "system", "content": system})
@@ -5474,25 +5594,29 @@ def _query_model_impl(messages: list, system: str = None, temperature: float = N
             est += _image_token_estimate(b)
         return est
 
-    sys_msgs = [m for m in msgs if m.get("role") == "system"]
-    non_sys  = [m for m in msgs if m.get("role") != "system"]
-    total = sum(_tok(m) for m in sys_msgs) + sum(_tok(m) for m in non_sys)
+    total = sum(_tok(m) for m in msgs)
 
     if total > budget:
-        while len(non_sys) > 1 and total > budget:
-            # Drop the oldest message; if it's an assistant tool-call, also drop
-            # its following tool results so no orphaned "tool" message remains.
-            doomed = [non_sys[0]]
-            if non_sys[0].get("role") == "assistant" and non_sys[0].get("tool_calls"):
-                j = 1
-                while j < len(non_sys) and non_sys[j].get("role") == "tool":
-                    doomed.append(non_sys[j]); j += 1
-            for m in doomed:
-                total -= _tok(m)
-                non_sys.remove(m)
-            if len(non_sys) <= 1:
+        non_sys_idxs = [i for i, m in enumerate(msgs) if m.get("role") != "system"]
+        dropped = set()
+        pos = 0
+        while len(non_sys_idxs) - len(dropped) > 1 and total > budget and pos < len(non_sys_idxs):
+            # Drop the oldest non-system message; if it's an assistant tool-call,
+            # also drop its following tool results so no orphaned "tool" message remains.
+            idx0 = non_sys_idxs[pos]
+            doomed = [idx0]
+            pos += 1
+            if msgs[idx0].get("role") == "assistant" and msgs[idx0].get("tool_calls"):
+                while pos < len(non_sys_idxs) and msgs[non_sys_idxs[pos]].get("role") == "tool":
+                    doomed.append(non_sys_idxs[pos])
+                    pos += 1
+            if len(non_sys_idxs) - len(dropped) - len(doomed) < 1:
                 break
-    msgs = sys_msgs + non_sys
+            for di in doomed:
+                total -= _tok(msgs[di])
+                dropped.add(di)
+        if dropped:
+            msgs = [m for i, m in enumerate(msgs) if i not in dropped]
     
     if use_openai:
         return _query_openrouter(msgs, opts, tools, format_schema, max_tokens, timeout, _model, no_reasoning)
@@ -6727,20 +6851,24 @@ def _window_token_budget() -> int:
 
 def _trim_messages_to_tokens(messages: list, max_tokens: int) -> list:
     """Drop the OLDEST non-system messages until the total fits in max_tokens.
-    System messages and the newest message are always kept."""
+    System messages and the newest non-system message are always kept, and
+    original message order (including tail-injected system messages) is preserved."""
     if max_tokens <= 0:
         return messages
-    sys_msgs = [m for m in messages if m.get("role") == "system"]
-    nonsys = [m for m in messages if m.get("role") != "system"]
-    remaining = max_tokens - sum(_msg_tokens(m) for m in sys_msgs)
-    keep = []
-    for m in reversed(nonsys):
+    sys_tokens = sum(_msg_tokens(m) for m in messages if m.get("role") == "system")
+    remaining = max_tokens - sys_tokens
+    keep_nonsys = set()
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.get("role") == "system":
+            continue
         mt = _msg_tokens(m)
-        if remaining - mt < 0 and keep:
+        if remaining - mt < 0 and keep_nonsys:
             break  # no room for this (and older) message — keep the newest
-        keep.insert(0, m)
+        keep_nonsys.add(i)
         remaining -= mt
-    return sys_msgs + keep
+    return [m for i, m in enumerate(messages)
+            if m.get("role") == "system" or i in keep_nonsys]
 
 def _trim_chunks(ordered_ids: List[str], max_tokens: int) -> List[str]:
     """Grade-aware trim: keep highest-grade chunks that fit in token budget.
@@ -7587,6 +7715,7 @@ def _archive_single_chunk(msgs: list, user_text: str, topic_label: str, source: 
         sid = f"strat_{ptype}_{seq}_{int(time.time())}"
         # Check for existing similar strategy (semantic dedup)
         existing_version = 0
+        svec_check = None
         try:
             svec_check = embed(strategy)
             if svec_check is not None and FAISS_OK:
@@ -7617,9 +7746,9 @@ def _archive_single_chunk(msgs: list, user_text: str, topic_label: str, source: 
             )
             db.commit()
         print(f"  [STRATEGY] v{new_version} {strategy[:60]}...", flush=True)
-        # Embed into FAISS for retrieval
+        # Embed into FAISS for retrieval (reuse dedup vector to avoid double-embed)
         try:
-            svec2 = embed(strategy)
+            svec2 = svec_check if svec_check is not None else embed(strategy)
             if svec2 is not None and FAISS_OK:
                 with faiss_lock():
                     _load_index_from_disk()
@@ -8971,14 +9100,13 @@ def _recent_window(messages: list, recent_turns: int, max_tokens: int = None) ->
     if recent_turns <= 0:
         window = messages
     else:
-        sys_msgs = [m for m in messages if m.get("role") == "system"]
-        nonsys = [m for m in messages if m.get("role") != "system"]
-        user_idxs = [i for i, m in enumerate(nonsys) if m.get("role") == "user"]
+        user_idxs = [i for i, m in enumerate(messages) if m.get("role") == "user"]
         if len(user_idxs) <= recent_turns:
             window = messages
         else:
             start = user_idxs[-recent_turns]
-            window = sys_msgs + nonsys[start:]
+            window = [m for i, m in enumerate(messages)
+                      if m.get("role") == "system" or i >= start]
     if max_tokens and max_tokens > 0:
         window = _trim_messages_to_tokens(window, max_tokens)
     return window
@@ -10213,6 +10341,7 @@ def _save_strategy(text, grade, existing_id="", problem_type="other", cost=0, ab
     sid = "strat_" + str(int(_t.time()))
     new_version = 1
     parent = ""
+    svec = None
     try:
         svec = embed(text.strip())
         if svec is not None and FAISS_OK:
@@ -10251,7 +10380,8 @@ def _save_strategy(text, grade, existing_id="", problem_type="other", cost=0, ab
         with _pending_links_lock:
             _pending_strategy_list().append(sid)
     try:
-        svec = embed(text.strip())
+        if svec is None:
+            svec = embed(text.strip())
         if svec is not None and FAISS_OK:
             with faiss_lock():
                 _load_index_from_disk()
@@ -12940,6 +13070,7 @@ if FLASK_OK:
                 sid = "strat_" + str(int(time.time()))
                 existing_version = 0
                 # Semantic dedup: check FAISS for similar strategies
+                svec = None
                 try:
                     svec = embed(st)
                     if svec is not None and FAISS_OK:
@@ -12968,9 +13099,9 @@ if FLASK_OK:
                     _strat_hist.snapshot(db, sid, "saved", actor="model", reason="STRATEGY: tag")
                     db.commit()
                 print(f"  [STRATEGY] v{new_version} {st[:60]}...", flush=True)
-                # Add to FAISS for future dedup
+                # Add to FAISS for future dedup (reuse dedup vector to avoid double-embed)
                 try:
-                    svec2 = embed(st)
+                    svec2 = svec if svec is not None else embed(st)
                     if svec2 is not None and FAISS_OK:
                         with faiss_lock():
                             _load_index_from_disk()
@@ -13935,8 +14066,8 @@ def _embedding_health_check() -> bool:
     space). Those chunks are marked pending_embed and re-embedded on startup,
     so a DB copied between machines with different embedders self-heals."""
     ok = True
-    # 1. Probe the embedder
-    probe = embed("__mneme_health_probe__")
+    # 1. Probe the embedder (bypass cache so health checks always hit live backend)
+    probe = embed("__mneme_health_probe__", bypass_cache=True)
     if probe is None:
         print("  [HEALTH][FATAL] Embedder not responding (Ollama down / model missing). "
               "New chunks will be stored pending_embed until it recovers.", flush=True)
