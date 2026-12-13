@@ -2,6 +2,10 @@
 
 **A self-hosted AI architecture layer: persistent memory, real tools, a durable agent harness, and a full web UI for any OpenAI-compatible model.**
 
+[![Mneme overview — the AI workbench you actually own](docs/images/overview.png)](https://flyersean.github.io/Mneme_Landing/)
+
+> **[See the full overview →](https://flyersean.github.io/Mneme_Landing/)** — architecture, the memory lab, multi-proxy control, and the interface, with live screenshots.
+
 > ⚠️ **Experimental / pre-1.0 — under active development.** Built iteratively with AI, reviewed by a human.
 
 Mneme runs both as a **standalone web app** and as a **programmable OpenAI-compatible substrate** you can build other AI projects on top of. It sits between your client and your model backend — remembering conversations with provenance, retrieving relevant context over an absolute similarity floor, exposing real tools and MCP servers, and running durable multi-step agent jobs on disk.
