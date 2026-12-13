@@ -87,7 +87,7 @@ providers:
     model: deepseek/deepseek-v4-flash     # chat model
     embed_model: qwen/qwen3-embedding-8b   # model that turns text into searchable vectors
     # embed_dim: 1024          # optional MRL-truncated output dim (default 1024); must match across every proxy sharing one DB
-    label_model: meta-llama/llama-3.2-3b-instruct  # model that writes short topic labels
+    label_model: meta-llama/llama-3.1-8b-instruct  # model that writes short topic labels
     # OpenRouter reliability (ignored by any other OpenAI-compatible provider).
     fallback_models: ["google/gemini-2.5-flash"]
     provider: {}                 # e.g. { preferred_max_latency: { p90: 30 } }
@@ -103,7 +103,7 @@ providers:
     api_key_env: DEEPSEEK_API_KEY
     model: deepseek-chat
     embed_model: ""                       # empty -> disable embeddings (reuse another's)
-    label_model: meta-llama/llama-3.2-3b-instruct
+    label_model: meta-llama/llama-3.1-8b-instruct
     # DeepSeek direct returns reasoning as `reasoning_content` (raw, not normalized)
     # and takes the `thinking` request param. xhigh/ultra clamp to `max`.
     reasoning_field: reasoning_content

@@ -6246,7 +6246,7 @@ def _clean_content(text: str) -> str:
     return text
 
 
-LABEL_MODEL = os.environ.get("LABEL_MODEL", MODEL if LOCAL_ONLY else "meta-llama/llama-3.2-3b-instruct")
+LABEL_MODEL = os.environ.get("LABEL_MODEL", MODEL if LOCAL_ONLY else "meta-llama/llama-3.1-8b-instruct")
 UTILITY_MODEL = os.environ.get("UTILITY_MODEL", "")
 
 

@@ -44,7 +44,7 @@ REPO_ROOT = _REPO_DERIVED  # overwritten by main() → find_repo() (resolves sta
 OR_BASE = "https://openrouter.ai/api/v1"
 OR_DEFAULT_MAIN = "deepseek/deepseek-v4-flash"
 OR_DEFAULT_EMBED = "qwen/qwen3-embedding-8b"          # 1024-dim (MRL-truncatable)
-OR_DEFAULT_LABEL = "meta-llama/llama-3.2-3b-instruct"  # non-thinking
+OR_DEFAULT_LABEL = "meta-llama/llama-3.1-8b-instruct"  # non-thinking
 
 # Ollama defaults (local)
 OL_DEFAULT_EMBED = "qwen3-embedding:8b"   # 1024-dim (MRL-truncatable)

@@ -297,7 +297,7 @@ Agents inside Mneme can inspect the live running config directly via `list_confi
 | `backend.provider` | `openrouter` | Active provider — any `models.dev` provider resolves base URL + key automatically |
 | `providers.<name>.model` | *(blank)* | Chat model |
 | `providers.<name>.embed_model` | `qwen/qwen3-embedding-8b` | Embedding model (1024-dim) |
-| `providers.<name>.label_model` | `meta-llama/llama-3.2-3b-instruct` | Topic labeler (must be non-thinking) |
+| `providers.<name>.label_model` | `meta-llama/llama-3.1-8b-instruct` | Topic labeler (must be non-thinking) |
 | `sampling.reasoning_enabled` | *(auto)* | Leave unset for model default; set `1`/`0` or `sampling.reasoning_effort` to override |
 | `retrieval.inject_min_similarity` | `0.45` | Minimum similarity floor for memory injection (tune per embedder) |
 | `storage.memory_enabled` | `true` | Master switch for memory |
