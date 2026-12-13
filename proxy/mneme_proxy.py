@@ -11159,8 +11159,33 @@ if FLASK_OK:
                 env.setdefault("MNEME_BROWSER_ROOT", _browser_root())
                 env.update(_ext_effective_env(m))
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
-                p = subprocess.run(cmd, cwd=m["path"], env=env, capture_output=True,
-                                   text=True, timeout=120)
+                timeout_s = min(max(int(act.get("timeout") or 120), 10), 600)
+                sudo_pw = data.get("sudo_password")
+                askpass_dir = None
+                try:
+                    if isinstance(sudo_pw, str) and sudo_pw:
+                        import shutil as _shutil, tempfile as _tempfile
+                        real_sudo = _shutil.which("sudo")
+                        if real_sudo:
+                            askpass_dir = _tempfile.mkdtemp(prefix="mneme-sudo-")
+                            os.chmod(askpass_dir, 0o700)
+                            askpass_path = os.path.join(askpass_dir, "askpass.sh")
+                            with open(askpass_path, "w", encoding="utf-8") as f:
+                                f.write("#!/bin/sh\nprintf '%s\\n' \"$MNEME_SUDO_PW\"\n")
+                            os.chmod(askpass_path, 0o700)
+                            sudo_wrap = os.path.join(askpass_dir, "sudo")
+                            with open(sudo_wrap, "w", encoding="utf-8") as f:
+                                f.write(f"#!/bin/sh\nexec {real_sudo} -A \"$@\"\n")
+                            os.chmod(sudo_wrap, 0o700)
+                            env["SUDO_ASKPASS"] = askpass_path
+                            env["MNEME_SUDO_PW"] = sudo_pw
+                            env["PATH"] = askpass_dir + os.pathsep + env.get("PATH", "")
+                    p = subprocess.run(cmd, cwd=m["path"], env=env, capture_output=True,
+                                       text=True, timeout=timeout_s)
+                finally:
+                    if askpass_dir:
+                        import shutil as _shutil
+                        _shutil.rmtree(askpass_dir, ignore_errors=True)
                 out = ((p.stdout or "") + (p.stderr or "")).strip()
                 resp = {
                     "ok": p.returncode == 0, "returncode": p.returncode,

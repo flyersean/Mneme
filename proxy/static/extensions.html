@@ -129,6 +129,23 @@
   </div>
 </div>
 
+<div class="modal-overlay" id="sudoModal">
+  <div class="modal" style="width:420px;">
+    <div class="modal-head"><span id="sudoTitle">Administrator password required</span><button class="close" id="sudoClose">×</button></div>
+    <form class="modal-body" id="sudoForm">
+      <p id="sudoPrompt" style="margin:0 0 12px;font-size:13px;color:var(--muted);line-height:1.45;">This action needs <code>sudo</code> on the host. Your password is used once for this command and is never saved.</p>
+      <div class="field">
+        <label for="sudoInput">Host sudo password</label>
+        <input type="password" id="sudoInput" autocomplete="current-password" placeholder="Enter sudo password" required />
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="sudoCancel" style="background:var(--panel);color:var(--fg);border:1px solid var(--line);">Cancel</button>
+        <button type="submit" id="sudoSubmit">Run</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <script>
 let exts = [];
 
@@ -240,12 +257,54 @@ async function persistCfgQuietly(name) {
   return true;
 }
 
-async function runAction(name, id, btn, fromCfg) {
+function promptSudoPassword(actionLabel) {
+  return new Promise(resolve => {
+    const modal = document.getElementById('sudoModal');
+    const form = document.getElementById('sudoForm');
+    const input = document.getElementById('sudoInput');
+    const title = document.getElementById('sudoTitle');
+    const closeBtn = document.getElementById('sudoClose');
+    const cancelBtn = document.getElementById('sudoCancel');
+    title.textContent = actionLabel ? `Password for "${actionLabel}"` : 'Administrator password required';
+    input.value = '';
+    modal.classList.add('open');
+    setTimeout(() => input.focus(), 30);
+
+    function finish(val) {
+      modal.classList.remove('open');
+      input.value = '';
+      form.removeEventListener('submit', onSubmit);
+      closeBtn.removeEventListener('click', onCancel);
+      cancelBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKey);
+      resolve(val);
+    }
+    function onSubmit(e) { e.preventDefault(); finish(input.value); }
+    function onCancel() { finish(null); }
+    function onBackdrop(e) { if (e.target === modal) finish(null); }
+    function onKey(e) { if (e.key === 'Escape') finish(null); }
+
+    form.addEventListener('submit', onSubmit);
+    closeBtn.addEventListener('click', onCancel);
+    cancelBtn.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKey);
+  });
+}
+
+async function runAction(name, id, btn, fromCfg, sudoPassword) {
   const acts = (fromCfg && cfgData && cfgName === name && Array.isArray(cfgData.actions))
     ? cfgData.actions
     : ((exts.find(x => x.name === name) || {}).actions || []);
   const a = acts.find(x => x.id === id) || {};
-  if (a.confirm && !confirm(a.confirm)) return;
+  if (sudoPassword === undefined) {
+    if (a.confirm && !confirm(a.confirm)) return;
+    if (a.requires_sudo) {
+      sudoPassword = await promptSudoPassword(a.label || id);
+      if (sudoPassword === null) return;
+    }
+  }
   const oldHtml = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
   const statusEl = fromCfg ? document.getElementById('cfgActionStatus') : null;
@@ -262,14 +321,24 @@ async function runAction(name, id, btn, fromCfg) {
     if (fromCfg && cfgName === name) {
       await persistCfgQuietly(name);
     }
+    const payload = { action_id: id };
+    if (sudoPassword) payload.sudo_password = sudoPassword;
     const r = await fetch('/extensions/' + encodeURIComponent(name) + '/action', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action_id: id })
+      body: JSON.stringify(payload)
     });
     const j = await r.json();
     if (!j.ok) {
       if (popup && !popup.closed) popup.close();
       const msg = j.error || j.output || 'action failed';
+      // If a command failed because sudo needed a password and we didn't supply one yet,
+      // offer to prompt for the sudo password and retry once.
+      if (!sudoPassword && /sudo:.*(password is required|terminal is required|no tty present|askpass)/i.test(msg)) {
+        if (btn) { btn.disabled = false; btn.innerHTML = oldHtml; }
+        const pw = await promptSudoPassword(a.label || id);
+        if (pw) return runAction(name, id, btn, fromCfg, pw);
+        return;
+      }
       if (statusEl) {
         statusEl.innerHTML = `<div class="act-status err"><strong>Failed:</strong><pre>${esc(msg)}</pre></div>`;
       } else {

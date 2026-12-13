@@ -31,6 +31,7 @@ actions:
     type: run_command
     command: ["bash", "install.sh"]
     when: always
+    timeout: 300
     description: "Install agent-browser CLI + headless Chromium and run a smoke test (requires Node.js 18+ / npm)"
 
   - id: install_deps
@@ -38,11 +39,14 @@ actions:
     type: run_command
     command: ["bash", "install.sh", "--with-deps"]
     when: always
-    description: "Same as Tier 1 install, plus Linux shared libraries for Chromium (use on a fresh VPS)"
+    requires_sudo: true
+    timeout: 300
+    description: "Same as Tier 1 install, plus Linux shared libraries for Chromium (use on a fresh VPS; prompts for sudo password)"
 
   - id: install_tier2
     label: "Install Tier 2"
     type: run_command
     command: ["bash", "install.sh", "--with-browser-use"]
     when: always
+    timeout: 300
     description: "Also install the optional Python browser-use sub-agent worker (browse_task.py)"

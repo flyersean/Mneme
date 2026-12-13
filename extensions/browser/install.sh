@@ -26,13 +26,29 @@ for arg in "$@"; do
   esac
 done
 
+# Include common nvm / local npm bin paths in case the proxy was started
+# from a non-interactive shell without nvm loaded.
+if ! command -v npm >/dev/null 2>&1; then
+  for d in "$HOME"/.nvm/versions/node/*/bin "$HOME/.local/bin" /usr/local/bin; do
+    if [ -x "$d/npm" ]; then
+      export PATH="$d:$PATH"
+      break
+    fi
+  done
+fi
+
 if ! command -v npm >/dev/null 2>&1; then
   echo "Error: npm is required to install agent-browser (install Node.js 18+ first)." >&2
   exit 1
 fi
 
 echo "==> Installing agent-browser CLI..."
-npm install -g agent-browser
+NPM_PREFIX="$(npm config get prefix 2>/dev/null || true)"
+if [ -n "$NPM_PREFIX" ] && [ ! -w "$NPM_PREFIX" ] && [ ! -w "$NPM_PREFIX/lib" ]; then
+  sudo npm install -g agent-browser
+else
+  npm install -g agent-browser
+fi
 
 echo "==> Installing Chrome for Testing..."
 if [ "$WITH_DEPS" -eq 1 ]; then
@@ -43,7 +59,16 @@ fi
 
 if [ "$WITH_BROWSER_USE" -eq 1 ]; then
   echo "==> Installing optional Tier 2 (browser-use + langchain-openai)..."
-  python3 -m pip install --upgrade browser-use langchain-openai
+  PIP_PY="python3"
+  REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+  for cand in "$REPO_ROOT/venv/bin/python" "$REPO_ROOT/.venv/bin/python" "$HOME/mneme/venv/bin/python"; do
+    if [ -x "$cand" ]; then
+      PIP_PY="$cand"
+      break
+    fi
+  done
+  "$PIP_PY" -m pip install --upgrade browser-use langchain-openai \
+    || "$PIP_PY" -m pip install --user --break-system-packages --upgrade browser-use langchain-openai
 fi
 
 echo "==> Smoke test..."
