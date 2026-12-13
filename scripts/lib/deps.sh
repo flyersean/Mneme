@@ -187,9 +187,48 @@ mneme_sudo() {
   return 1
 }
 
+# ── mneme_apt_resolve <pkg>... ──────────────────────────────────────────────
+# Map a package name to one this distro actually HAS a candidate for.
+#
+# WHY: Ubuntu 24.04+ (and Debian trixie+) renamed the 32-bit-time_t ABI
+# packages with a `t64` suffix — `libasound2` became `libasound2t64`. Passing
+# the old name to apt-get on those releases fails the WHOLE transaction with
+# "Package 'libasound2' has no installation candidate", which looks like a
+# missing-library problem but is really a name problem. Resolving here means an
+# extension can list the familiar names and still work on every release.
+#
+# Prints the resolved names, one per line, on stdout (nothing else — the caller
+# captures it). Names that already have a candidate pass through untouched.
+mneme_apt_resolve() {
+  local pkg cand
+  for pkg in "$@"; do
+    if ! mneme_have apt-cache; then
+      printf '%s\n' "$pkg"
+      continue
+    fi
+    cand="$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+    if [ -n "$cand" ] && [ "$cand" != "(none)" ]; then
+      printf '%s\n' "$pkg"
+      continue
+    fi
+    # No candidate under this name: try the t64 rename, then a bare suffix match.
+    local alt
+    for alt in "${pkg}t64" "${pkg}-t64"; do
+      cand="$(apt-cache policy "$alt" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+      if [ -n "$cand" ] && [ "$cand" != "(none)" ]; then
+        printf '%s\n' "$alt"
+        continue 2
+      fi
+    done
+    # Nothing matched: pass the original through so apt reports the real error.
+    printf '%s\n' "$pkg"
+  done
+}
+
 # ── mneme_apt_install <pkg>... ──────────────────────────────────────────────
-# apt-get install with the two failure modes that actually happen handled:
-# a stale package index, and a lock held by another apt process.
+# apt-get install with the failure modes that actually happen handled:
+# a stale package index, a lock held by another apt process, and the t64
+# package renames on Ubuntu 24.04+ / Debian trixie+.
 mneme_apt_install() {
   mneme_have apt-get || {
     mneme_fail "apt-get not found - install these with your distro's package manager: $*"
@@ -201,13 +240,20 @@ mneme_apt_install() {
   if ! mneme_sudo apt-get update -qq; then
     mneme_warn "apt-get update failed - trying the install anyway (index may be stale)"
   fi
-  if mneme_sudo apt-get install -y -qq "$@"; then
-    mneme_ok "apt installed: $*"
+  local resolved
+  resolved="$(mneme_apt_resolve "$@" | tr '\n' ' ')"
+  resolved="${resolved% }"
+  if [ "$resolved" != "$*" ]; then
+    mneme_note "resolved package names for this distro: $resolved"
+  fi
+  # shellcheck disable=SC2086  # word splitting of the resolved list is intended
+  if mneme_sudo apt-get install -y -qq $resolved; then
+    mneme_ok "apt installed: $resolved"
     return 0
   fi
-  mneme_fail "apt-get install failed for: $*"
+  mneme_fail "apt-get install failed for: $resolved"
   printf '        Common causes: another apt/dpkg process is running, or the package\n' >&2
   printf '        name differs on this distro. Retry verbosely:\n' >&2
-  printf '          sudo apt-get install -y %s\n' "$*" >&2
+  printf '          sudo apt-get install -y %s\n' "$resolved" >&2
   return 1
 }

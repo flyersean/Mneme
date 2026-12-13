@@ -112,15 +112,86 @@ fi
 # ── [4/4] smoke test ───────────────────────────────────────────────────────
 echo "[4/4] Smoke test (launching headless Chromium)..."
 SESSION="mneme-install-check-$$"
-if ! agent-browser --session "$SESSION" open https://example.com >/dev/null 2>&1; then
-  agent-browser --session "$SESSION" close >/dev/null 2>&1 || true
-  mneme_fail "Chromium could not launch."
-  printf '        On Linux this is almost always missing shared libraries:\n' >&2
-  printf '          sudo apt-get install -y libnss3 libgbm1 libasound2 libxkbcommon0\n' >&2
-  printf '        Or re-run this action as "Install + Linux Deps".\n' >&2
-  exit 1
+SMOKE_ERR="$(mktemp -t mneme-smoke-XXXXXX)"
+SMOKE_ARGS=()
+
+# Chromium's sandbox needs unprivileged user namespaces. Ubuntu 23.10+ restricts
+# them via AppArmor, and containers/VMs often have them disabled outright, so
+# Chrome dies with "No usable sandbox!" — a host policy issue, not a missing
+# library. Detect that specific failure and retry with --no-sandbox rather than
+# telling the user to install packages that are already installed.
+if ! agent-browser --session "$SESSION" open https://example.com >/dev/null 2>"$SMOKE_ERR"; then
+  if grep -qi "no usable sandbox\|sandbox" "$SMOKE_ERR" 2>/dev/null; then
+    mneme_warn "Chromium's sandbox is unavailable on this host (user namespaces restricted)."
+    mneme_note "retrying with --no-sandbox (expected in containers/VMs and on Ubuntu 23.10+)"
+    SMOKE_ARGS=(--args "--no-sandbox")
+    if ! agent-browser --session "$SESSION" "${SMOKE_ARGS[@]}" open https://example.com >/dev/null 2>"$SMOKE_ERR"; then
+      agent-browser --session "$SESSION" close >/dev/null 2>&1 || true
+      mneme_fail "Chromium could not launch even with --no-sandbox."
+      sed -n '1,12p' "$SMOKE_ERR" | sed 's/^/        /' >&2
+      rm -f "$SMOKE_ERR"
+      exit 1
+    fi
+    # Persist the flag so chat-time browser use works on this host without the
+    # user having to discover --no-sandbox themselves. agent-browser reads
+    # ~/.agent-browser/config.json (a JSON object; `args` is a STRING, not a
+    # list — a list is rejected as "invalid type: sequence"). Merge into the
+    # existing file rather than clobbering it, and never leave invalid JSON.
+    AB_CONF="$HOME/.agent-browser/config.json"
+    mkdir -p "$(dirname "$AB_CONF")"
+    if AB_CONF="$AB_CONF" python3 - <<'PYEOF'
+import json, os, sys
+p = os.environ["AB_CONF"]
+data = {}
+if os.path.isfile(p):
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+args = str(data.get("args") or "")
+parts = [a.strip() for a in args.split(",") if a.strip()]
+if "--no-sandbox" in parts:
+    sys.exit(0)                      # already recorded
+parts.append("--no-sandbox")
+data["args"] = ",".join(parts)
+tmp = p + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=1)
+os.replace(tmp, p)
+sys.exit(10)                         # 10 = we changed it
+PYEOF
+    then
+      mneme_ok "recorded --no-sandbox in $AB_CONF (host has no usable Chromium sandbox)"
+    else
+      rc=$?
+      if [ "$rc" -eq 10 ]; then
+        mneme_ok "recorded --no-sandbox in $AB_CONF (host has no usable Chromium sandbox)"
+      else
+        mneme_warn "could not record --no-sandbox in $AB_CONF; pass --args '--no-sandbox' manually"
+      fi
+    fi
+  else
+    agent-browser --session "$SESSION" close >/dev/null 2>&1 || true
+    mneme_fail "Chromium could not launch."
+    if grep -qiE "error while loading shared libraries|cannot open shared object" "$SMOKE_ERR" 2>/dev/null; then
+      mneme_note "missing shared libraries:"
+      grep -oiE "cannot open shared object file: [^ ]*|error while loading shared libraries: [^ ]*" "$SMOKE_ERR" \
+        | sed 's/^/          /' >&2 | head -5
+      printf '        Fix with:\n' >&2
+      printf '          sudo apt-get install -y libnss3 libgbm1 libasound2 libxkbcommon0\n' >&2
+      printf '        Or re-run this action as "Install + Linux Deps".\n' >&2
+    else
+      sed -n '1,12p' "$SMOKE_ERR" | sed 's/^/        /' >&2
+    fi
+    rm -f "$SMOKE_ERR"
+    exit 1
+  fi
 fi
-agent-browser --session "$SESSION" snapshot -i 2>/dev/null | head -n 5 || true
+rm -f "$SMOKE_ERR"
+agent-browser --session "$SESSION" "${SMOKE_ARGS[@]}" snapshot -i 2>/dev/null | head -n 5 || true
 agent-browser --session "$SESSION" close >/dev/null 2>&1 || true
 
 echo
