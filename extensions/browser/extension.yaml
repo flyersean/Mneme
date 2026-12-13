@@ -6,6 +6,10 @@
 name: browser
 description: "Interactive browser automation (agent-browser CLI + auto-injected browser-use skill)"
 
+# Declared so the Extensions page can warn BEFORE a button is clicked when this
+# host is missing a prerequisite (the proxy probes these and returns the fix).
+requires: [node, npm]
+
 command: ["bash", "status.sh"]
 args: []
 
@@ -28,6 +32,8 @@ actions:
 
   - id: install
     label: "Install (Tier 1)"
+    reinstall_label: "Reinstall (Tier 1)"
+    retry_label: "Retry install"
     type: run_command
     command: ["bash", "install.sh"]
     when: always
@@ -36,6 +42,8 @@ actions:
 
   - id: install_deps
     label: "Install + Linux Deps"
+    reinstall_label: "Reinstall + Linux Deps"
+    retry_label: "Retry install + deps"
     type: run_command
     command: ["bash", "install.sh", "--with-deps"]
     when: always
@@ -45,6 +53,8 @@ actions:
 
   - id: install_tier2
     label: "Install Tier 2"
+    reinstall_label: "Reinstall Tier 2"
+    retry_label: "Retry Tier 2 install"
     type: run_command
     command: ["bash", "install.sh", "--with-browser-use"]
     when: always

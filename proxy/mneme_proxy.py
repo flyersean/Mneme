@@ -1957,6 +1957,10 @@ def _normalize_ext_actions(raw):
             "primary": bool(a.get("primary")),
             "description": str(a.get("description") or "").strip(),
             "confirm": str(a.get("confirm") or "").strip(),
+            "requires_sudo": bool(a.get("requires_sudo")),
+            "timeout": a.get("timeout"),
+            "reinstall_label": str(a.get("reinstall_label") or "").strip(),
+            "retry_label": str(a.get("retry_label") or "").strip(),
         })
     return out
 
@@ -2048,6 +2052,9 @@ def _ext_resolve_actions(manifest, running=None):
                         for k, v in (a.get("body") or {}).items()}
         when = a.get("when") or "always"
         item["available"] = (when != "running") or bool(running)
+        # Pre-flight: a manifest can declare `requires: [node, npm]` so the page
+        # can warn BEFORE the user clicks and watches an install fail.
+        item["missing_requirements"] = _ext_missing_requirements(manifest)
         out.append(item)
     return out
 
@@ -2086,6 +2093,8 @@ def _load_extension_manifests():
             "config": m.get("config") or [],
             "config_file": m.get("config_file") or None,
             "health": m.get("health") or None,
+            "requires": [str(x).strip() for x in (m.get("requires") or [])
+                         if str(x).strip()] if isinstance(m.get("requires"), list) else [],
             "actions": _normalize_ext_actions(m.get("actions") or []),
         })
     return out
@@ -2118,6 +2127,203 @@ def _ext_is_running(name):
         return False
     except Exception:
         return True
+
+
+_EXT_DIAG_RULES = [
+    # (regex on the combined output, short title, mitigation text)
+    (r"npm: (command )?not found|npm is required",
+     "Node.js / npm is missing",
+     "Install Node.js 18+ first, then re-run this action:\n"
+     "  Ubuntu/Debian:  sudo apt-get update && sudo apt-get install -y nodejs npm\n"
+     "  (or install nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash)\n"
+     "Then click this button again."),
+    (r"E: Unable to locate package|Unable to locate package",
+     "A required apt package is not in the package index",
+     "Run 'sudo apt-get update' on the host and retry. If it still fails, the package name differs on this distro."),
+    (r"sudo:.*(password is required|terminal is required|no tty present|askpass)",
+     "sudo needs a password",
+     "Re-run this action and enter the host sudo password in the prompt. "
+     "If no prompt appeared, the proxy predates sudo support — restart the proxy."),
+    (r"Could not get lock|Unable to acquire the dpkg frontend lock",
+     "Another apt/dpkg process is running",
+     "Wait for the other package operation to finish (or reboot the host), then retry."),
+    (r"No space left on device",
+     "Disk is full",
+     "Free space on the host (check 'df -h'), then retry."),
+    (r"ENOTFOUND|getaddrinfo|Temporary failure in name resolution|Could not resolve host",
+     "Network / DNS failure",
+     "The host could not reach the package or download server. Check the host's internet access and DNS, then retry."),
+    (r"EACCES|Permission denied",
+     "Permission denied",
+     "The command needs elevated permissions. Use the sudo-enabled variant of this action, or fix ownership of the target path."),
+    (r"python3.*(No module named pip|ensurepip)|No module named pip",
+     "Python pip is missing",
+     "Install pip on the host: 'sudo apt-get install -y python3-pip' (or 'python3 -m ensurepip --upgrade'), then retry."),
+    (r"error: externally-managed-environment",
+     "Python is externally managed (PEP 668)",
+     "Install into a venv, or use the extension's fallback flag: pip install --user --break-system-packages <pkg>."),
+    (r"agent-browser: (command )?not found",
+     "agent-browser CLI is not installed",
+     "Run 'Install (Tier 1)' first — this action needs the agent-browser CLI on PATH."),
+    (r"Timeout|timed out",
+     "The action timed out",
+     "The install is probably still running on the host. Wait a minute and click 'Check Status'; "
+     "if it is genuinely stuck, run the command manually in a terminal."),
+]
+
+
+def _ext_diagnose(output, returncode=1):
+    """Turn a failed action's output into a short cause + mitigation hint.
+
+    Returns {"title": ..., "hint": ..., "log": <last meaningful line>} or None
+    when nothing matches (the raw output is then the only signal).
+    """
+    import re as _re
+    text = output or ""
+    if not text.strip():
+        return None
+    for pat, title, hint in _EXT_DIAG_RULES:
+        if _re.search(pat, text, _re.IGNORECASE):
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            return {"title": title, "hint": hint, "log": (lines[-1] if lines else "")[:400]}
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return {
+        "title": "The command exited with an error",
+        "hint": "Read the output below. Common fixes: install the missing dependency it names, "
+                "then click this button again.",
+        "log": (lines[-1] if lines else "")[:400],
+    }
+
+
+_EXT_REQUIREMENT_PROBES = {
+    # requirement id -> (probe argv, human name, mitigation)
+    "node": (["node", "--version"], "Node.js",
+             "Install Node.js 18+:  sudo apt-get update && sudo apt-get install -y nodejs npm"),
+    "npm": (["npm", "--version"], "npm",
+            "Install npm:  sudo apt-get install -y npm  (or install nvm)"),
+    "git": (["git", "--version"], "git",
+            "Install git:  sudo apt-get install -y git"),
+    "curl": (["curl", "--version"], "curl",
+             "Install curl:  sudo apt-get install -y curl"),
+    "python3": (["python3", "--version"], "python3",
+                "Install Python 3.10+:  sudo apt-get install -y python3"),
+    "pip": (["python3", "-m", "pip", "--version"], "pip",
+            "Install pip:  sudo apt-get install -y python3-pip"),
+    "apt": (["apt-get", "--version"], "apt-get",
+            "This host has no apt-get — install the dependency with your distro's package manager."),
+    "sudo": (["sudo", "--version"], "sudo",
+             "sudo is not available; run the command as root instead."),
+    "agent-browser": (["agent-browser", "--version"], "agent-browser CLI",
+                      "Click 'Install (Tier 1)' to install agent-browser."),
+}
+
+_EXT_REQ_CACHE = {"at": 0.0, "data": None}
+_EXT_REQ_TTL = 60.0
+
+
+def _ext_probe(argv, timeout=6):
+    """Run a tiny probe command; return (ok, version_string)."""
+    import shutil as _shutil
+    if not _shutil.which(argv[0]):
+        return False, ""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        out = ((p.stdout or "") + (p.stderr or "")).strip().splitlines()
+        return p.returncode == 0, (out[0][:120] if out else "")
+    except Exception:
+        return False, ""
+
+
+def _ext_host_env_report(force=False):
+    """What this HOST actually has, so the UI can warn before a button is clicked.
+
+    The point is that a user should never discover a missing dependency by
+    watching an install fail. This is a cheap, cached probe of the handful of
+    tools extension installers commonly need.
+    """
+    import time as _time
+    now = _time.time()
+    if not force and _EXT_REQ_CACHE["data"] is not None and (now - _EXT_REQ_CACHE["at"]) < _EXT_REQ_TTL:
+        return _EXT_REQ_CACHE["data"]
+    reqs = {}
+    for rid, (argv, name, fix) in _EXT_REQUIREMENT_PROBES.items():
+        ok, ver = _ext_probe(argv)
+        reqs[rid] = {"id": rid, "name": name, "ok": ok, "version": ver, "fix": fix}
+    data = {
+        "platform": sys.platform,
+        "python": sys.version.split()[0],
+        "proxy_python": sys.executable,
+        "requirements": reqs,
+        "probed_at": _time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    _EXT_REQ_CACHE["at"], _EXT_REQ_CACHE["data"] = now, data
+    return data
+
+
+def _ext_missing_requirements(manifest, env_report=None):
+    """Requirements a manifest declares that this host does not satisfy.
+
+    A manifest opts in with:
+        requires: [node, npm, git]
+    """
+    raw = manifest.get("requires") or []
+    if not isinstance(raw, list) or not raw:
+        return []
+    rep = env_report or _ext_host_env_report()
+    reqs = rep.get("requirements") or {}
+    missing = []
+    for rid in raw:
+        rid = str(rid).strip()
+        if not rid:
+            continue
+        info = reqs.get(rid)
+        if info is None:
+            ok, ver = _ext_probe([rid, "--version"])
+            info = {"id": rid, "name": rid, "ok": ok, "version": ver,
+                    "fix": f"Install '{rid}' with your package manager, then retry."}
+        if not info.get("ok"):
+            missing.append(info)
+    return missing
+
+
+def _ext_action_statefile(name):
+    """JSON file recording the last run of each action button (ok/failed/time)."""
+    return os.path.join(_extensions_runtime_dir(), name + ".actions.json")
+
+
+def _ext_read_action_state(name):
+    """{action_id: {status, returncode, started, finished, duration, output, error}}"""
+    p = _ext_action_statefile(name)
+    if not os.path.isfile(p):
+        return {}
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _ext_write_action_state(name, state):
+    p = _ext_action_statefile(name)
+    try:
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=1)
+        os.replace(tmp, p)
+        return True
+    except Exception as e:
+        print(f"  [EXT] persist action state failed: {type(e).__name__}: {e}", flush=True)
+        return False
+
+
+def _ext_record_action(name, aid, **fields):
+    st = _ext_read_action_state(name)
+    cur = st.get(aid) if isinstance(st.get(aid), dict) else {}
+    cur.update(fields)
+    st[aid] = cur
+    _ext_write_action_state(name, st)
+    return cur
 
 
 def _ext_read_env(name):
@@ -11115,8 +11321,15 @@ if FLASK_OK:
                 "config": m["config"], "config_file": m["config_file"], "health": m["health"],
                 "running": running,
                 "actions": _ext_resolve_actions(m, running=running),
+                "action_state": _ext_read_action_state(m["name"]),
             })
-        return _cors_response({"extensions": exts, "root": _extensions_root()})
+        return _cors_response({"extensions": exts, "root": _extensions_root(),
+                               "env": _ext_host_env_report()})
+
+    @app.route("/extensions/<name>/action_state", methods=["GET"])
+    def extensions_action_state(name):
+        """Last-run state for each action button (status, output, diagnosis)."""
+        return _cors_response({"ok": True, "state": _ext_read_action_state(name)})
 
     @app.route("/extensions/<name>/action", methods=["POST"])
     def extensions_action(name):
@@ -11159,7 +11372,28 @@ if FLASK_OK:
                 env.setdefault("MNEME_BROWSER_ROOT", _browser_root())
                 env.update(_ext_effective_env(m))
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
+                # Pre-flight: refuse to run an action whose declared requirements
+                # are missing, and return the mitigation instead of a raw trace.
+                _missing = _ext_missing_requirements(m)
+                if _missing:
+                    diag = {
+                        "title": "Missing dependency: " + ", ".join(x["name"] for x in _missing),
+                        "hint": "\n".join(x["fix"] for x in _missing) +
+                                "\nInstall it, then click this button again.",
+                        "log": ", ".join(f"{x['name']}: not found" for x in _missing),
+                    }
+                    _ext_record_action(name, aid, status="failed",
+                                       finished=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                       error=diag["log"], diagnosis=diag)
+                    return _cors_response({"ok": False, "error": diag["log"],
+                                           "diagnosis": diag, "missing_requirements": _missing},
+                                          status=409)
                 timeout_s = min(max(int(act.get("timeout") or 120), 10), 600)
+                import time as _time
+                _t0 = _time.time()
+                _ext_record_action(name, aid, status="running",
+                                   started=_time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                   finished=None, error=None, diagnosis=None)
                 sudo_pw = data.get("sudo_password")
                 askpass_dir = None
                 try:
@@ -11195,10 +11429,39 @@ if FLASK_OK:
                     resp["url"] = act["then_open"]
                 elif p.returncode != 0 and out:
                     resp["error"] = out[-1000:]
+                # Remember the outcome so the button can show "Reinstall" / "Retry"
+                # and the failure + mitigation survive a page reload.
+                fields = {
+                    "status": "ok" if p.returncode == 0 else "failed",
+                    "returncode": p.returncode,
+                    "finished": _time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "duration": round(_time.time() - _t0, 1),
+                    "output": out[-4000:],
+                }
+                if p.returncode != 0:
+                    diag = _ext_diagnose(out, p.returncode)
+                    if diag:
+                        resp["diagnosis"] = diag
+                        fields["diagnosis"] = diag
+                    fields["error"] = (out[-1000:] or "command failed")
+                _ext_record_action(name, aid, **fields)
                 return _cors_response(resp)
         except subprocess.TimeoutExpired:
-            return _cors_response({"ok": False, "error": "action timed out"}, status=504)
+            _ext_record_action(name, aid, status="failed", finished=_time.strftime("%Y-%m-%dT%H:%M:%S"),
+                               duration=round(_time.time() - _t0, 1),
+                               error=f"timed out after {timeout_s}s",
+                               diagnosis={"title": "The action timed out",
+                                          "hint": "It may still be running on the host. Wait a minute and click "
+                                                  "'Check Status'; if it is stuck, run the command in a terminal.",
+                                          "log": f"timed out after {timeout_s}s"})
+            return _cors_response({"ok": False, "error": "action timed out",
+                                   "diagnosis": {"title": "The action timed out",
+                                                 "hint": "It may still be running on the host. Wait a minute and "
+                                                         "click 'Check Status'; if it is stuck, run the command "
+                                                         "in a terminal.",
+                                                 "log": f"timed out after {timeout_s}s"}}, status=504)
         except Exception as e:
+            _ext_record_action(name, aid, status="failed", error=f"{type(e).__name__}: {e}")
             return _cors_response({"ok": False, "error": f"{type(e).__name__}: {e}"}, status=500)
         return _cors_response({"ok": False, "error": f"unsupported action type {typ!r}"}, status=400)
 

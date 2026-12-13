@@ -53,6 +53,18 @@
   .act .act-ico { font-size:12px; opacity:.85; }
   .act-note { color:var(--muted); font-size:12px; margin-top:6px; }
   .act-note code { background:var(--panel); padding:1px 5px; border-radius:4px; font-size:11px; }
+  .act-miss { color:var(--red); font-size:11.5px; margin-left:2px; white-space:nowrap; }
+  /* host environment panel: what this machine actually has */
+  .host-env { margin:10px 0 14px; }
+  .req-row { display:flex; flex-wrap:wrap; gap:6px; }
+  .req { font-size:11.5px; padding:3px 8px; border-radius:999px; border:1px solid var(--line); background:var(--panel); color:var(--muted); }
+  .req.ok { border-color:var(--green); color:var(--fg); }
+  .req.miss { border-color:var(--red); color:var(--red); }
+  .req-warn { margin-top:8px; padding:8px 10px; border-radius:8px; border:1px solid var(--red); background:var(--code-bg); font-size:12px; line-height:1.5; }
+  .req-warn details { margin-top:6px; }
+  .req-warn summary { cursor:pointer; color:var(--muted); font-size:11.5px; }
+  .req-fix { margin-top:6px; }
+  .req-fix code { display:block; white-space:pre-wrap; font-size:11.5px; padding:6px 8px; border-radius:6px; background:var(--panel); }
   .cfg-actions { border-bottom:1px solid var(--line); margin-bottom:16px; padding-bottom:14px; }
   .cfg-actions h3 { margin:0 0 4px; font-size:12px; font-weight:650; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; }
   .cfg-actions .act-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px; }
@@ -64,6 +76,14 @@
   .act-status { margin-top:10px; padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:var(--code-bg); font-size:12px; }
   .act-status.ok { border-color:var(--green); }
   .act-status.err { border-color:var(--red); color:var(--red); }
+  .act-status.run { border-color:var(--accent); }
+  .act-status .act-when { color:var(--muted); font-size:11px; margin-top:2px; }
+  .act-status .act-hint { margin-top:8px; padding:8px 10px; border-left:3px solid var(--red); background:var(--panel); color:var(--fg); white-space:pre-wrap; font-size:12px; line-height:1.5; border-radius:0 6px 6px 0; }
+  .act-status details { margin-top:8px; }
+  .act-status details summary { cursor:pointer; color:var(--muted); font-size:11.5px; user-select:none; }
+  .act-state-list { margin-top:10px; display:flex; flex-direction:column; gap:8px; }
+  a.act.done, button.act.done { border-color:var(--green); color:var(--green); }
+  a.act.failed, button.act.failed { border-color:var(--red); color:var(--red); }
   .act-status pre { margin:6px 0 0; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:11.5px; white-space:pre-wrap; max-height:160px; overflow:auto; border:none; padding:0; background:none; color:var(--fg); }
   .cfg-instructions { background:var(--bg); border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:8px; padding:10px 14px; margin-bottom:14px; }
   .cfg-instructions summary { cursor:pointer; font-size:12px; font-weight:650; text-transform:uppercase; letter-spacing:.5px; color:var(--accent); user-select:none; }
@@ -110,6 +130,7 @@
   <section>
     <h2>Extensions</h2>
     <p class="hint">Extensions that ship an <code>extension.yaml</code> manifest are discovered, configured and run from here. Anything without a manifest still runs from the terminal — see <code>extensions/README.md</code>.</p>
+    <div id="hostEnv"></div>
     <div id="exts"><div class="empty">Loading…</div></div>
   </section>
 </main>
@@ -177,18 +198,111 @@ async function load() {
         ${renderActions(e)}
       </div>`;
     }).join('');
+    renderHostEnv(j.env || null);
   } catch (err) {
     box.innerHTML = '<div class="empty">Error: ' + esc(err.message) + '</div>';
   }
 }
 
+// ── host environment panel ──────────────────────────────────────────────────
+// The proxy probes the host for the tools extension installers commonly need
+// (node, npm, git, curl, python3, pip, apt, sudo). Showing it up front means a
+// user never discovers a missing dependency by watching an install fail.
+const REQ_LABELS = {
+  node: 'Node.js', npm: 'npm', git: 'git', curl: 'curl', python3: 'Python 3',
+  pip: 'pip', apt: 'apt-get', sudo: 'sudo', 'agent-browser': 'agent-browser'
+};
+
+function renderHostEnv(env) {
+  const el = document.getElementById('hostEnv');
+  if (!el) return;
+  if (!env || !env.requirements) { el.innerHTML = ''; return; }
+  const reqs = env.requirements;
+  const ids = Object.keys(reqs);
+  const missing = ids.filter(k => !reqs[k].ok);
+  const chips = ids.map(k => {
+    const r = reqs[k];
+    const label = REQ_LABELS[k] || r.name || k;
+    const ver = r.version ? ' ' + r.version.replace(/^v/i, '') : '';
+    return `<span class="req ${r.ok ? 'ok' : 'miss'}" title="${esc(r.ok ? (label + ver) : (r.fix || 'missing'))}">${r.ok ? '✓' : '✗'} ${esc(label)}${esc(r.ok ? ver : '')}</span>`;
+  }).join('');
+  const warn = missing.length
+    ? '<div class="req-warn">' + missing.length + ' prerequisite' + (missing.length > 1 ? 's' : '') +
+      ' missing on this host - extensions that need them will say so before you click.' +
+      '<details><summary>How to fix</summary>' +
+      missing.map(k => '<div class="req-fix"><code>' + esc(reqs[k].fix || '') + '</code></div>').join('') +
+      '</details></div>'
+    : '';
+  el.innerHTML = `<div class="host-env"><div class="req-row">${chips}</div>${warn}</div>`;
+}
+
 const ACTION_ICONS = { open_url: '↗', http_post: '⇢', run_command: '▶' };
+
+// ── last-run state per action button ────────────────────────────────────────
+// The proxy records the outcome of every run_command action (status, output,
+// diagnosis). We use it to relabel the button after a run ("Reinstall" /
+// "Retry") and to keep the failure + mitigation visible across reloads.
+function actState(e, id) {
+  const st = (e && e.action_state) || {};
+  return st[id] || null;
+}
+
+function actionLabel(a, st) {
+  if (!st) return a.label;
+  if (st.status === 'running') return 'Running…';
+  if (st.status === 'ok') {
+    if (a.reinstall_label) return a.reinstall_label;
+    return /install/i.test(a.label) ? a.label.replace(/^Install/i, 'Reinstall') : a.label;
+  }
+  if (st.status === 'failed') {
+    if (a.retry_label) return a.retry_label;
+    return /install/i.test(a.label) ? a.label.replace(/^Install/i, 'Retry install') : 'Retry';
+  }
+  return a.label;
+}
+
+function fmtWhen(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return ts;
+  return d.toLocaleString();
+}
+
+function renderActionState(e) {
+  const st = (e && e.action_state) || {};
+  const ids = Object.keys(st);
+  if (!ids.length) return '';
+  const acts = e.actions || [];
+  const rows = ids.map(id => {
+    const s = st[id] || {};
+    const a = acts.find(x => x.id === id) || {};
+    const name = a.label || id;
+    if (s.status === 'running') {
+      return `<div class="act-status run"><strong>${esc(name)}</strong> — running since ${esc(fmtWhen(s.started))}…</div>`;
+    }
+    if (s.status === 'ok') {
+      const dur = s.duration ? ` in ${s.duration}s` : '';
+      return `<div class="act-status ok"><strong>${esc(name)}: done</strong>${esc(dur)} — ${esc(fmtWhen(s.finished))}
+        <details><summary>Output</summary><pre>${esc(s.output || '(no output)')}</pre></details></div>`;
+    }
+    const d = s.diagnosis || {};
+    const hint = d.hint ? `<div class="act-hint">${esc(d.hint)}</div>` : '';
+    const title = d.title || 'Failed';
+    return `<div class="act-status err"><strong>${esc(name)}: ${esc(title)}</strong>
+      <div class="act-when">${esc(fmtWhen(s.finished))}${s.returncode != null ? ' · exit ' + s.returncode : ''}</div>
+      ${hint}
+      <details><summary>Full output</summary><pre>${esc(s.output || s.error || '(no output)')}</pre></details></div>`;
+  }).join('');
+  return `<div class="act-state-list">${rows}</div>`;
+}
 
 function renderActions(e) {
   const acts = e.actions || [];
   if (!acts.length) return '';
   const btns = acts.map(a => {
-    const cls = 'act' + (a.primary ? ' primary' : '') + (a.available ? '' : ' disabled');
+    const st = actState(e, a.id);
+    const cls = 'act' + (a.primary ? ' primary' : '') + (a.available ? '' : ' disabled')
+      + (st && st.status === 'ok' ? ' done' : '') + (st && st.status === 'failed' ? ' failed' : '');
     const ico = `<span class="act-ico">${ACTION_ICONS[a.type] || '•'}</span>`;
     const title = esc(a.description || (a.type === 'open_url' ? a.url : a.type));
     const dis = a.available ? '' : ' aria-disabled="true"';
@@ -197,13 +311,17 @@ function renderActions(e) {
       return `<a class="${cls}" href="${href}" target="_blank" rel="noopener" title="${title}"${dis}>${ico}${esc(a.label)}</a>`;
     }
     const oc = a.available ? ` onclick="runAction('${esc(e.name)}','${esc(a.id)}',this)"` : '';
-    return `<button class="${cls}" title="${title}"${oc}${dis}>${ico}${esc(a.label)}</button>`;
+    const miss = (a.missing_requirements || []);
+    const warn = miss.length
+      ? `<span class="act-miss" title="${esc(miss.map(m => m.name + ': ' + (m.fix || 'missing')).join('\n'))}">⚠ needs ${esc(miss.map(m => m.name).join(', '))}</span>`
+      : '';
+    return `<button class="${cls}" title="${title}"${oc}${dis}>${ico}${esc(actionLabel(a, st))}</button>${warn}`;
   }).join('');
   const hidden = acts.filter(a => !a.available).length;
   const note = hidden
     ? `<div class="act-note">${hidden} action${hidden > 1 ? 's' : ''} available once the extension is running.</div>`
     : '';
-  return `<div class="ext-actions">${btns}</div>${note}`;
+  return `<div class="ext-actions">${btns}</div>${note}${renderActionState(e)}`;
 }
 
 let cfgName = '';
@@ -339,11 +457,17 @@ async function runAction(name, id, btn, fromCfg, sudoPassword) {
         if (pw) return runAction(name, id, btn, fromCfg, pw);
         return;
       }
+      const diag = j.diagnosis || {};
+      const hint = diag.hint ? `<div class="act-hint">${esc(diag.hint)}</div>` : '';
+      const head = diag.title ? esc(diag.title) : 'Failed';
+      const html = `<div class="act-status err"><strong>${head}</strong>${hint}
+        <details open><summary>Output</summary><pre>${esc(msg)}</pre></details></div>`;
       if (statusEl) {
-        statusEl.innerHTML = `<div class="act-status err"><strong>Failed:</strong><pre>${esc(msg)}</pre></div>`;
+        statusEl.innerHTML = html;
       } else {
-        alert(msg);
+        showActionOutput(name, (diag.title ? diag.title + '\n\n' : '') + (diag.hint ? diag.hint + '\n\n' : '') + msg);
       }
+      await load();
       return;
     }
     if (j.url) {
@@ -356,18 +480,19 @@ async function runAction(name, id, btn, fromCfg, sudoPassword) {
         const outBlock = j.output ? `<pre>${esc(j.output)}</pre>` : '';
         statusEl.innerHTML = `<div class="act-status ok"><strong>Done</strong> — <a href="${esc(j.url)}" target="_blank" rel="noopener">Open in new tab ↗</a>${outBlock}</div>`;
       }
-      setTimeout(load, 400);
+      await load();
     } else {
       if (popup && !popup.closed) popup.close();
       if (j.output) {
         if (statusEl) {
-          statusEl.innerHTML = `<div class="act-status ok"><strong>Output</strong><pre>${esc(j.output)}</pre></div>`;
+          statusEl.innerHTML = `<div class="act-status ok"><strong>Done</strong><pre>${esc(j.output)}</pre></div>`;
         } else {
           showActionOutput(name, j.output);
         }
-      } else {
-        setTimeout(load, 600);
       }
+      // Refresh so the button relabels to "Reinstall"/"Retry" and the
+      // persisted last-run block appears under the actions.
+      await load();
     }
   } catch (err) {
     if (popup && !popup.closed) popup.close();
@@ -478,7 +603,9 @@ function renderCfgActions(j, name) {
   // cached list only if an older proxy didn't send them.
   const acts = (j && Array.isArray(j.actions)) ? j.actions : (ext.actions || []);
   const rows = acts.map(a => {
-    const cls = 'act' + (a.primary ? ' primary' : '') + (a.available ? '' : ' disabled');
+    const st = actState(ext, a.id);
+    const cls = 'act' + (a.primary ? ' primary' : '') + (a.available ? '' : ' disabled')
+      + (st && st.status === 'ok' ? ' done' : '') + (st && st.status === 'failed' ? ' failed' : '');
     const ico = `<span class="act-ico">${ACTION_ICONS[a.type] || '•'}</span>`;
     const desc = a.description ? `<span class="act-desc">${esc(a.description)}</span>` : '';
     if (a.type === 'open_url') {
@@ -487,7 +614,7 @@ function renderCfgActions(j, name) {
       return `<div class="act-row"><a class="${cls}" href="${href}" target="_blank" rel="noopener"${tplAttr}>${ico}${esc(a.label)}</a>${desc}</div>`;
     }
     const oc = a.available ? ` onclick="runAction('${esc(name)}','${esc(a.id)}',this,true)"` : '';
-    return `<div class="act-row"><button type="button" class="${cls}"${oc}>${ico}${esc(a.label)}</button>${desc}</div>`;
+    return `<div class="act-row"><button type="button" class="${cls}"${oc}>${ico}${esc(actionLabel(a, st))}</button>${desc}</div>`;
   }).join('');
 
   const example = [
@@ -507,6 +634,7 @@ function renderCfgActions(j, name) {
   return `<div class="cfg-actions">
     <h3>Actions</h3>
     ${rows}
+    ${renderActionState(ext)}
     <div id="cfgActionStatus"></div>
     ${helpBlock}
   </div>`;
