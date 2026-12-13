@@ -412,16 +412,46 @@ def _config_scalar(v) -> str:
     return str(v)
 
 
+# Set when the caller EXPLICITLY named a config (--config / MNEME_CONFIG) but it
+# could not be read. An explicit path that fails is an operator error, not a race:
+# silently booting on built-in defaults there means the process runs on the wrong
+# backend (default is ollama) and points its embedder at a service that isn't
+# there. That is exactly how a hand-rolled restart once produced a proxy that
+# looked healthy while every embed failed against localhost:11434.
+CONFIG_EXPLICIT_PATH: Optional[str] = None
+
+
 def _find_config_path():
+    global CONFIG_EXPLICIT_PATH
     for i, a in enumerate(sys.argv):
         if a == "--config" and i + 1 < len(sys.argv):
-            return sys.argv[i + 1]
+            CONFIG_EXPLICIT_PATH = sys.argv[i + 1]
+            return CONFIG_EXPLICIT_PATH
         if a.startswith("--config="):
-            return a.split("=", 1)[1]
+            CONFIG_EXPLICIT_PATH = a.split("=", 1)[1]
+            return CONFIG_EXPLICIT_PATH
     if os.environ.get("MNEME_CONFIG"):
-        return os.environ["MNEME_CONFIG"]
+        CONFIG_EXPLICIT_PATH = os.environ["MNEME_CONFIG"]
+        return CONFIG_EXPLICIT_PATH
+    # No explicit path: fall back to the conventional locations, then to this
+    # instance's own start_proxy.sh directory (chunks/instances/<port>/mneme.yaml),
+    # which is where mneme_setup.py writes it. Without that last candidate an
+    # instance started from its own directory without MNEME_CONFIG exported found
+    # nothing and booted on defaults.
+    _cands = []
     for name in ("mneme.yaml", "mneme.json"):
-        p = os.path.join(os.path.expanduser("~/mneme/chunks"), name)
+        _cands.append(os.path.join(os.path.expanduser("~/mneme/chunks"), name))
+    _inst_port = os.environ.get("MNEME_PORT")
+    _inst_root = os.environ.get("MNEME_INSTANCES") or os.path.expanduser(
+        "~/mneme/chunks/instances")
+    if _inst_port:
+        for name in ("mneme.yaml", "mneme.json"):
+            _cands.append(os.path.join(_inst_root, str(_inst_port), name))
+    # The directory this process was launched from (start_proxy.sh cds to REPO_ROOT,
+    # so also try the script's own dir via $PWD before giving up).
+    for name in ("mneme.yaml", "mneme.json"):
+        _cands.append(os.path.join(os.getcwd(), name))
+    for p in _cands:
         if os.path.exists(p):
             return p
     return None
@@ -647,9 +677,21 @@ def load_config():
     # racing setup can't leave the proxy running on stale/partial config (which
     # silently flips reasoning on and makes thinking models runaway-timeout).
     last_err = None
-    for _ in range(CONFIG_LOAD_ATTEMPTS):
+    for _attempt in range(CONFIG_LOAD_ATTEMPTS):
         path = _find_config_path()
         if not path:
+            # An explicitly named config that does not exist is not a race with a
+            # setup script — it is a bad invocation. Retrying cannot fix it, and
+            # booting on defaults would run the wrong backend silently.
+            if CONFIG_EXPLICIT_PATH:
+                raise SystemExit(
+                    f"[CONFIG] FATAL: config file not found: {CONFIG_EXPLICIT_PATH}\n"
+                    f"  Set by {'--config' if '--config' in ' '.join(sys.argv) else 'MNEME_CONFIG'}.\n"
+                    f"  Refusing to start on built-in defaults (backend would be "
+                    f"'ollama' and every embed would fail against localhost:11434).\n"
+                    f"  Fix: point MNEME_CONFIG at this instance's mneme.yaml, or run "
+                    f"chunks/instances/<port>/start_proxy.sh."
+                )
             time.sleep(CONFIG_LOAD_RETRY_DELAY)
             continue
         try:
@@ -657,6 +699,18 @@ def load_config():
         except Exception as e:
             # Partial write: the YAML/JSON is still streaming to disk.
             last_err = e
+            if CONFIG_EXPLICIT_PATH:
+                # An explicit config that will not parse after every retry is a
+                # real error (bad YAML, unreadable file). Say so and stop rather
+                # than continuing on defaults with the wrong backend.
+                _last = (_attempt == CONFIG_LOAD_ATTEMPTS - 1)
+                if _last:
+                    raise SystemExit(
+                        f"[CONFIG] FATAL: could not parse {path} after "
+                        f"{CONFIG_LOAD_ATTEMPTS} attempts: {type(e).__name__}: {e}\n"
+                        f"  Refusing to start on built-in defaults. Fix the file, "
+                        f"or run chunks/instances/<port>/start_proxy.sh."
+                    )
             time.sleep(CONFIG_LOAD_RETRY_DELAY)
             continue
         CONFIG_PATH = path
@@ -714,6 +768,18 @@ def load_config():
         return
     if last_err is not None:
         print(f"  [CONFIG] gave up loading config after {CONFIG_LOAD_ATTEMPTS} attempts ({last_err}) — running on defaults", flush=True)
+    # No config found anywhere and none was named. This is legal (a bare
+    # `python proxy/mneme_proxy.py` for a smoke test), but it must never be
+    # SILENT: the process is now on built-in defaults, whose backend is ollama.
+    # Record it so /health can report `config.loaded=false` instead of the proxy
+    # looking healthy while every embed fails against a service that isn't there.
+    print(
+        "  [CONFIG] ⚠ NO CONFIG FILE FOUND — running on built-in defaults "
+        f"(backend={os.environ.get('MNEME_BACKEND', 'ollama')}). "
+        "Set MNEME_CONFIG or run chunks/instances/<port>/start_proxy.sh. "
+        "/health will report config.loaded=false.",
+        flush=True,
+    )
 
 
 # ─── Config ────────────────────────────────────────────────────
@@ -13724,6 +13790,17 @@ if FLASK_OK:
     @app.route("/health", methods=["GET"])
     def health():
         _h = _memory_health()
+        # Which config is this process ACTUALLY running? Without this the only
+        # answer lives in a startup log line, so a proxy booted on defaults (wrong
+        # backend, embedder pointed at a service that isn't there) still reports
+        # status=ok and looks healthy. config.loaded=false is the tell.
+        _cfg = {
+            "loaded": bool(CONFIG_PATH),
+            "path": CONFIG_PATH or "",
+            "explicit": CONFIG_EXPLICIT_PATH or "",
+            "backend": os.environ.get("MNEME_BACKEND", ""),
+            "provider": os.environ.get("MNEME_PROVIDER", ""),
+        }
         return _cors_response({
             "status": "ok",
             "model": FAKE_MODEL_ID,
@@ -13733,6 +13810,7 @@ if FLASK_OK:
             "embed": _h["embed"],
             "chat": _h["chat"],
             "label": _h["label"],
+            "config": _cfg,
             "chat_ui_max_messages": CHAT_UI_MAX_MESSAGES,
             "chat_model": MODEL,
             "current_provider": os.environ.get("MNEME_PROVIDER", "openrouter"),
