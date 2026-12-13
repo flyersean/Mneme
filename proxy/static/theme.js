@@ -47,6 +47,7 @@
                  document.querySelector("header") ||
                  document.body;
       host.appendChild(sel);
+      window._mnemeThemeSel = sel;
     }).catch(function () {});
   });
 })();
@@ -108,63 +109,107 @@ document.addEventListener("DOMContentLoaded", function () {
       } catch (e) {}
       return DEFAULT_PINS.slice();
     }
+    var menuEl = document.createElement("div");
+    menuEl.className = "mneme-menu";
+    menuEl.setAttribute("role", "menu");
+    document.body.appendChild(menuEl);
+
+    function positionMenu(btn) {
+      if (!btn) return;
+      var r = btn.getBoundingClientRect();
+      var vw = window.innerWidth || document.documentElement.clientWidth;
+      var vh = window.innerHeight || document.documentElement.clientHeight;
+      var left = Math.max(8, Math.min(r.left, vw - 276));
+      var top = Math.min(r.bottom + 6, vh - 120);
+      menuEl.style.left = left + "px";
+      menuEl.style.top = top + "px";
+      menuEl.style.maxHeight = Math.max(180, vh - top - 16) + "px";
+    }
+
+    function closeMenu() {
+      menuEl.classList.remove("open");
+      var b = nav.querySelector(".nav-menu-btn");
+      if (b) b.setAttribute("aria-expanded", "false");
+    }
+
+    document.addEventListener("click", function (e) {
+      if (!menuEl.classList.contains("open")) return;
+      var b = nav.querySelector(".nav-menu-btn");
+      if (!menuEl.contains(e.target) && !(b && b.contains(e.target))) closeMenu();
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && menuEl.classList.contains("open")) closeMenu();
+    });
+    window.addEventListener("resize", function () {
+      if (menuEl.classList.contains("open")) positionMenu(nav.querySelector(".nav-menu-btn"));
+    });
+
+    var currentAdmin = true;
+    menuEl.addEventListener("click", function (e) {
+      var c = e.target.closest ? e.target.closest("[data-clearpins]") : null;
+      if (!c) return;
+      e.stopPropagation();
+      localStorage.setItem(PIN_KEY, JSON.stringify([]));
+      build(currentAdmin, true);
+    });
+    menuEl.addEventListener("change", function (e) {
+      var t = e.target;
+      if (!t || !t.dataset || !t.dataset.pin) return;
+      var p = pins();
+      var i = p.indexOf(t.dataset.pin);
+      if (t.checked && i === -1) p.push(t.dataset.pin);
+      if (!t.checked && i !== -1) p.splice(i, 1);
+      if (p.length > MAX_PINS) p = p.slice(0, MAX_PINS);
+      localStorage.setItem(PIN_KEY, JSON.stringify(p));
+      build(currentAdmin, true);
+    });
+
     function build(admin, keepMenuOpen) {
-      var _m = nav.querySelector(".mneme-menu");
-      var wasOpen = !!(keepMenuOpen && _m && _m.classList.contains("open"));
+      currentAdmin = admin;
+      var wasOpen = !!(keepMenuOpen && menuEl.classList.contains("open"));
       var pinned = pins().filter(function (h) {
         return admin || ADMIN_ONLY.indexOf(h) === -1;
       }).slice(0, MAX_PINS);
       if (pinned.indexOf(current[0]) === -1) pinned.push(current[0]);
       var html = '' +
-        '<button type="button" class="nav-menu-btn" aria-haspopup="true">Menu \u2630</button>' +
+        '<button type="button" class="nav-menu-btn" aria-haspopup="true" aria-expanded="false">Menu \u2630</button>' +
         pinned.map(function (h) {
         var l = linkFor(h);
         var active = h === current[0] ? ' class="active"' : "";
         return '<a href="' + h + '"' + active + '>' + l[1] + '</a>';
       }).join("");
-      html += '<div class="mneme-menu" role="menu">' + NAV_LINKS.map(function (l) {
+      nav.innerHTML = html;
+      if (window._mnemeThemeSel) nav.appendChild(window._mnemeThemeSel);
+
+      menuEl.innerHTML = NAV_LINKS.map(function (l) {
         var hide = (!admin && ADMIN_ONLY.indexOf(l[0]) !== -1) ? ' style="display:none"' : "";
         var act = l === current ? " active" : "";
         var pin = pins().indexOf(l[0]) !== -1;
-        return '<div class="mneme-menu-row"' + hide + act + '>' +
+        return '<div class="mneme-menu-row' + act + '"' + hide + '>' +
           '<a href="' + l[0] + '"' + (act ? ' class="active"' : "") + '>' + l[1] + '</a>' +
           '<label><input type="checkbox" data-pin="' + l[0] + '"' + (pin ? " checked" : "") + '>Pin</label>' +
           '</div>';
-      }).join("") + '<div class="mneme-menu-row mneme-menu-clear"><button type="button" data-clearpins="1">Clear all pins</button></div>' + '</div>';
-      nav.innerHTML = html;
-      if (wasOpen) {
-        var m2 = nav.querySelector(".mneme-menu");
-        var b2 = nav.querySelector(".nav-menu-btn");
-        if (m2) m2.classList.add("open");
-        if (b2) b2.setAttribute("aria-expanded", "true");
-      }
+      }).join("") + '<div class="mneme-menu-row mneme-menu-clear"><button type="button" data-clearpins="1">Clear all pins</button></div>';
+
       var btn = nav.querySelector(".nav-menu-btn");
-      var menu = nav.querySelector(".mneme-menu");
-      if (btn && menu) {
+      if (wasOpen) {
+        menuEl.classList.add("open");
+        if (btn) {
+          btn.setAttribute("aria-expanded", "true");
+          positionMenu(btn);
+        }
+      }
+      if (btn) {
         btn.addEventListener("click", function (e) {
           e.stopPropagation();
-          menu.classList.toggle("open");
-          btn.setAttribute("aria-expanded", menu.classList.contains("open"));
-        });
-        document.addEventListener("click", function (e) {
-          if (!menu.contains(e.target)) menu.classList.remove("open");
-        });
-        menu.addEventListener("click", function (e) {
-          var c = e.target.closest ? e.target.closest("[data-clearpins]") : null;
-          if (!c) return;
-          e.stopPropagation();
-          localStorage.setItem(PIN_KEY, JSON.stringify([]));
-          build(admin, true);
-        });
-        menu.addEventListener("change", function (e) {
-          var t = e.target;
-          var p = pins();
-          var i = p.indexOf(t.dataset.pin);
-          if (t.checked && i === -1) p.push(t.dataset.pin);
-          if (!t.checked && i !== -1) p.splice(i, 1);
-          if (p.length > MAX_PINS) p = p.slice(0, MAX_PINS);
-          localStorage.setItem(PIN_KEY, JSON.stringify(p));
-          build(admin, true);
+          var open = !menuEl.classList.contains("open");
+          if (open) {
+            positionMenu(btn);
+            menuEl.classList.add("open");
+          } else {
+            menuEl.classList.remove("open");
+          }
+          btn.setAttribute("aria-expanded", String(open));
         });
       }
     }

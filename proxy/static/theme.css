@@ -95,19 +95,23 @@ html { zoom: 1.25; }
     flex-direction: column;
     margin: 0;
   }
+  .topbar { flex: none; position: static; }
   header { flex: none; }
   .mneme-nav { flex: none; }
   main {
     flex: 1 1 auto;
     min-height: 0;
+    width: 100%;
+    box-sizing: border-box;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
   }
 
   /* Compact page chrome. Pages use different padding values, so override. */
   header, main { padding-left: 14px !important; padding-right: 14px !important; }
-  header { padding-top: 12px !important; padding-bottom: 12px !important; }
+  header { padding-top: 10px !important; padding-bottom: 10px !important; }
+  header h1 { font-size: 18px !important; }
 
   /* Nav: single horizontally-scrollable row, hidden scrollbar, ≥44px targets. */
   .mneme-nav {
@@ -115,17 +119,23 @@ html { zoom: 1.25; }
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
     padding: 6px 10px;
-    gap: 4px;
+    gap: 6px;
+    align-items: center;
   }
   .mneme-nav::-webkit-scrollbar { display: none; }
   .mneme-nav { scrollbar-width: none; }
-  .mneme-nav a {
+  .mneme-nav a,
+  .mneme-nav .nav-menu-btn {
     flex: none;
     white-space: nowrap;
     display: inline-flex;
     align-items: center;
     min-height: 44px;
     padding: 8px 12px;
+  }
+  .mneme-nav .theme-switcher {
+    flex: none;
+    min-height: 44px;
   }
 
   /* Inputs at 16px prevent iOS Safari's zoom-on-focus. */
@@ -135,23 +145,37 @@ html { zoom: 1.25; }
   .grid, .kv { grid-template-columns: 1fr !important; }
 
   /* Toolbars wrap instead of overflowing. */
-  .toolbar, .tabs, .pull { flex-wrap: wrap; }
+  .toolbar, .tabs, .pull, .row { flex-wrap: wrap; }
 
-  /* Wide tables scroll horizontally instead of blowing out the page. */
-  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  /* Wide tables & code blocks scroll horizontally instead of blowing out the page. */
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+  pre { overflow-x: auto; max-width: 100%; }
+
+  /* Modals fit mobile viewports. */
+  .modal { width: calc(100vw - 20px) !important; max-width: calc(100vw - 20px) !important; max-height: 90dvh; overflow-y: auto; }
+
+  /* Bigger tap targets inside the floating nav menu on touch screens. */
+  .mneme-menu { max-width: calc(100vw - 16px); }
+  .mneme-menu-row a { min-height: 40px; display: inline-flex; align-items: center; }
+  .mneme-menu-row label { min-height: 40px; padding: 0 6px; font-size: 13px; }
 }
 
-/* Pinned-nav overflow menu (theme.js renderNav) — Menu button + dropdown */
+/* Pinned-nav overflow menu (theme.js renderNav) — Menu button + floating dropdown.
+ * The dropdown is appended to <body> and positioned with position:fixed so it is
+ * never clipped by .mneme-nav's overflow-x:auto on mobile portrait viewports. */
 .mneme-nav{position:relative}
 .mneme-nav .nav-menu-btn{padding:5px 12px;border-radius:7px;font-size:13px;background:var(--panel);border:1px solid var(--line);color:var(--fg);cursor:pointer}
 .mneme-nav .nav-menu-btn:hover{border-color:var(--accent);color:var(--accent)}
-.mneme-nav .mneme-menu{display:none;position:absolute;top:calc(100% + 6px);left:0;min-width:260px;max-height:70vh;overflow:auto;padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:0 8px 24px rgba(0,0,0,.35);z-index:60}
-.mneme-nav .mneme-menu.open{display:block}
-.mneme-nav .mneme-menu-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:2px 4px}
-.mneme-nav .mneme-menu-row.active{background:var(--panel)}
-.mneme-nav .mneme-menu-row label{font-size:11px;opacity:.75;white-space:nowrap;cursor:pointer;display:flex;align-items:center;gap:4px}
+.mneme-menu{display:none;position:fixed;top:0;left:0;min-width:260px;max-height:70vh;overflow:auto;-webkit-overflow-scrolling:touch;padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:0 8px 24px rgba(0,0,0,.35);z-index:9999}
+.mneme-menu.open{display:block}
+.mneme-menu-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:3px 4px;border-radius:6px}
+.mneme-menu-row.active{background:var(--panel)}
+.mneme-menu-row a{flex:1;padding:5px 10px;border-radius:6px;text-decoration:none;color:var(--fg);font-size:13px}
+.mneme-menu-row a:hover{color:var(--accent)}
+.mneme-menu-row a.active{background:var(--accent);color:#fff}
+.mneme-menu-row label{font-size:11px;opacity:.8;white-space:nowrap;cursor:pointer;display:flex;align-items:center;gap:4px;color:var(--fg)}
 
 /* Clear-all-pins row in the nav overflow menu */
 .mneme-menu .mneme-menu-clear { justify-content: center; border-top: 1px solid rgba(128,128,128,.35); margin-top: 6px; padding-top: 6px; }
-.mneme-menu .mneme-menu-clear button { background: none; border: 1px solid rgba(128,128,128,.5); border-radius: 6px; color: inherit; padding: 2px 10px; cursor: pointer; font-size: .85em; }
+.mneme-menu .mneme-menu-clear button { background: none; border: 1px solid rgba(128,128,128,.5); border-radius: 6px; color: var(--fg); padding: 4px 12px; cursor: pointer; font-size: .85em; }
 .mneme-menu .mneme-menu-clear button:hover { color: var(--danger, #e55); }
