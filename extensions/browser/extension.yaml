@@ -1,0 +1,48 @@
+# Mneme extension manifest — see extensions/README.md for the spec.
+# Browser automation is CLI + skill driven (no long-running daemon needed).
+# Once agent-browser is installed, Mneme auto-injects skills/browser-use/SKILL.md
+# whenever a task needs interactive browser control.
+
+name: browser
+description: "Interactive browser automation (agent-browser CLI + auto-injected browser-use skill)"
+
+command: ["bash", "status.sh"]
+args: []
+
+instructions: |
+  Browser automation is available by default in chat once installed — no background daemon needs to stay running.
+  When you ask Mneme to open a site, click through a form, or take a screenshot, it auto-injects the `browser-use` skill and drives headless Chromium via `agent-browser`.
+
+  1. Click "Check Status" to see if `agent-browser` and the `browser-use` skill are ready on this host.
+  2. If not installed yet, click "Install (Tier 1)" (or "Install + Linux Deps" on a fresh Linux VPS).
+  3. Optional: click "Install Tier 2" for the standalone Python `browser-use` sub-agent (`browse_task.py`).
+
+actions:
+  - id: status
+    label: "Check Status"
+    type: run_command
+    command: ["bash", "status.sh"]
+    when: always
+    primary: true
+    description: "Check whether agent-browser, the browser-use skill, and optional Tier 2 are installed and ready"
+
+  - id: install
+    label: "Install (Tier 1)"
+    type: run_command
+    command: ["bash", "install.sh"]
+    when: always
+    description: "Install agent-browser CLI + headless Chromium and run a smoke test (requires Node.js 18+ / npm)"
+
+  - id: install_deps
+    label: "Install + Linux Deps"
+    type: run_command
+    command: ["bash", "install.sh", "--with-deps"]
+    when: always
+    description: "Same as Tier 1 install, plus Linux shared libraries for Chromium (use on a fresh VPS)"
+
+  - id: install_tier2
+    label: "Install Tier 2"
+    type: run_command
+    command: ["bash", "install.sh", "--with-browser-use"]
+    when: always
+    description: "Also install the optional Python browser-use sub-agent worker (browse_task.py)"
