@@ -76,7 +76,7 @@ document.addEventListener("DOMContentLoaded", function () {
    * (mneme_nav_pins). The current page is always visible in the header.
    * If a page renders its own nav server-side (auth pages), leave it alone. */
   var NAV_LINKS = [
-    ["/", "Dashboard"], ["/health/ui", "Health"], ["/chat", "Chat"], ["/memory", "Memory"],
+    ["/", "Dashboard"], ["/health/ui", "Health"], ["/chat", "Chat"], ["/mobile-chat", "Mobile Chat"], ["/memory", "Memory"],
     ["/instructions", "Instructions"], ["/templates", "Templates"],
     ["/ollama", "Ollama"], ["/runs/ui", "Runs"], ["/strategies/ui", "Strategies"],
     ["/skills/ui", "Skills & Tools"],

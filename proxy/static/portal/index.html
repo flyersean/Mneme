@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#050811">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Mneme">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <title>Mneme · Portal</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <span class="orb" id="status-orb" aria-hidden="true"></span>
+          <div class="brand-text">
+            <span class="brand-title">MNEME</span>
+            <span class="brand-sub" id="active-host-sub">Tailscale Portal</span>
+          </div>
+        </div>
+
+        <button type="button" class="icon-btn" id="ping-btn" aria-label="Check connection" title="Check connection">
+          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+
+        <button type="button" class="icon-btn accent" id="manage-hosts-btn" aria-label="Manage hosts" title="Manage hosts">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="main">
+      <!-- Host Switcher -->
+      <section class="host-bar" aria-label="Target Mneme host">
+        <div class="section-head">
+          <span class="section-label">Target Node</span>
+          <button type="button" class="text-btn" id="add-host-quick">+ Add / Edit</button>
+        </div>
+        <div class="host-pills" id="host-pills"></div>
+        <div class="host-meta">
+          <span class="host-url" id="host-url-display">—</span>
+          <span class="host-status" id="host-status-text">checking…</span>
+        </div>
+      </section>
+
+      <!-- Install PWA Prompt -->
+      <div class="install-banner" id="install-banner">
+        <span>Add Mneme Portal to your home screen for 1-tap access.</span>
+        <button type="button" class="install-btn" id="install-btn">Install</button>
+      </div>
+
+      <!-- Primary Entry: Mobile Chat -->
+      <a class="hero-card" id="hero-chat-link" href="#">
+        <div class="hero-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </div>
+        <div class="hero-body">
+          <div class="hero-title">Enter Mobile Chat</div>
+          <div class="hero-desc">Touch-first chat with memory recall, model picker &amp; history</div>
+        </div>
+        <svg class="hero-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+      </a>
+
+      <!-- Core Workspaces -->
+      <section aria-label="Workspaces">
+        <div class="section-head" style="margin-bottom:8px;">
+          <span class="section-label">Workspaces</span>
+        </div>
+        <div class="card-grid" id="core-grid"></div>
+      </section>
+
+      <!-- System & Admin -->
+      <section aria-label="System tools">
+        <div class="section-head" style="margin-bottom:8px;">
+          <span class="section-label">System &amp; Admin</span>
+        </div>
+        <div class="mini-grid" id="system-grid"></div>
+      </section>
+
+      <div class="footer-note">
+        Switch between your VPS and Laptop over Tailscale anytime.<br>
+        Tip: Use Safari Share → Add to Home Screen or Chrome Install App.
+      </div>
+    </main>
+  </div>
+
+  <!-- Host Manager Bottom Sheet -->
+  <div class="sheet-backdrop" id="sheet-backdrop"></div>
+  <section class="sheet" id="host-sheet" aria-label="Manage Mneme hosts" aria-hidden="true">
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <h2>Mneme Nodes</h2>
+      <button type="button" class="icon-btn" id="sheet-close" aria-label="Close">✕</button>
+    </div>
+    <div class="sheet-body">
+      <div class="host-list" id="host-list"></div>
+
+      <form class="form-box" id="host-form">
+        <div class="form-title" id="form-title">Add Node</div>
+        <input type="hidden" id="edit-id">
+        <div class="field-row">
+          <div class="field">
+            <label for="host-name">Label</label>
+            <input id="host-name" type="text" placeholder="VPS / Laptop" required>
+          </div>
+          <div class="field">
+            <label for="host-tag">Network</label>
+            <select id="host-tag">
+              <option value="Tailscale">Tailscale</option>
+              <option value="VPS">VPS</option>
+              <option value="Laptop">Laptop</option>
+              <option value="Local">Local</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="host-url">Mneme URL (IP or Tailscale MagicDNS)</label>
+          <input id="host-url" type="url" placeholder="http://100.x.y.z:8080" required>
+        </div>
+        <div class="field">
+          <label for="host-canvas-url">Canvas IDE URL (optional, defaults to :9090)</label>
+          <input id="host-canvas-url" type="url" placeholder="http://100.x.y.z:9090">
+        </div>
+        <button type="submit" class="primary-btn" id="form-submit-btn">Save Node</button>
+      </form>
+    </div>
+  </section>
+
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -4222,7 +4222,7 @@ def _ai_transform(proxy_url, system_prompt, content, max_tokens=4096):
         data=json.dumps(payload).encode("utf-8"),
         headers=headers, method="POST",
     )
-    with urlopen(request, timeout=300) as response:
+    with urlopen(request, timeout=600) as response:
         completion = json.load(response)
     reply = completion["choices"][0]["message"]["content"]
     if not isinstance(reply, str) or not reply.strip():
@@ -4707,18 +4707,24 @@ class CanvasHTTPHandler(BaseHTTPRequestHandler):
             tree_paths = flatten_file_paths(list_files(self.workspace_dir), limit=120)
             tree_summary = "\n".join("  " + p for p in tree_paths) if tree_paths else "  (empty project)"
             sys_parts = [
-                "You are the canvas IDE assistant in Mneme — a multi-file code workspace.",
+                "You are the Canvas IDE assistant in Mneme — a multi-file code workspace.",
                 f"Active project root: {self.workspace_dir}",
                 f"Project files:\n{tree_summary}",
-                ("When creating or updating multiple files or a full app structure, "
-                 "output each file in its own fenced block tagged with `file:<relative/path>`, e.g.:\n"
+                ("How to create or edit project files:\n"
+                 "- If you have filesystem tools (`write`, `edit_file`, `bash`), write/edit files "
+                 "directly inside the active project root — the Canvas file tree refreshes "
+                 "automatically after your reply.\n"
+                 "- If you do not have filesystem tools (or want to propose a scaffold for one-click "
+                 "apply), output each file in its own fenced block tagged `file:<relative/path>`, e.g.:\n"
                  "```file:src/app.js\n// code here\n```\n"
-                 "The Canvas IDE will detect those blocks and let the user write the entire "
-                 "directory/file structure into the active project root with one click (and if you "
-                 "also have filesystem tools, you may write directly inside the active project root)."),
-                "Canvas features: project path switcher, file tree, multi-file scaffold, "
-                "code editor, live preview (resolves relative CSS/JS/images), version history, "
-                "and a run console (POST /api/run runs a workspace file).",
+                 "Canvas detects those blocks and shows a one-click 'Write N file(s) to project' "
+                 "button (creates parent directories and overwrites existing files)."),
+                ("Canvas workspace features:\n"
+                 "- File tree & code editor with version history and diff view.\n"
+                 "- Live Preview renders HTML, Markdown, SVG, and images, resolving relative "
+                 "CSS/JS/image paths from the active project root.\n"
+                 "- Run Console executes workspace files; the most recent run's exit code, stdout, "
+                 "and stderr are automatically injected into this prompt for debugging."),
             ]
             if isinstance(active_file, str) and active_file.strip():
                 sys_parts.append(f"Currently open file in editor: {active_file.strip()}")
@@ -4752,7 +4758,7 @@ class CanvasHTTPHandler(BaseHTTPRequestHandler):
                     data=json.dumps(payload).encode("utf-8"),
                     headers=headers, method="POST",
                 )
-                with urlopen(request, timeout=180) as response:
+                with urlopen(request, timeout=900) as response:
                     completion = json.load(response)
                 reply = completion["choices"][0]["message"]["content"]
                 if not isinstance(reply, str):

@@ -11003,6 +11003,7 @@ if FLASK_OK:
     # ── Dashboard: single entry point linking out to every page ──
     _DASHBOARD_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "dashboard.html")
     _CHAT_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "chat.html")
+    _MOBILE_CHAT_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "mobile_chat.html")
     _INSPECTOR_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "inspector.html")
     _HEALTH_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "health.html")
 
@@ -11021,6 +11022,40 @@ if FLASK_OK:
     @app.route("/chat", methods=["GET"])
     def chat_ui():
         return _serve_html(_CHAT_HTML_PATH, "CHAT-UI")
+
+    @app.route("/mobile-chat", methods=["GET"])
+    def mobile_chat_ui():
+        return _serve_html(_MOBILE_CHAT_HTML_PATH, "MOBILE-CHAT-UI")
+
+    @app.route("/portal", methods=["GET"])
+    def portal_ui_redirect():
+        return redirect("/portal/", code=302)
+
+    @app.route("/portal/", methods=["GET"])
+    @app.route("/portal/<path:filename>", methods=["GET"])
+    def portal_ui(filename="index.html"):
+        portal_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "portal")
+        safe = os.path.normpath(os.path.join(portal_dir, filename))
+        if not (safe == portal_dir or safe.startswith(portal_dir + os.sep)):
+            return _cors_response({"error": "bad path"}, status=400)
+        if not os.path.isfile(safe):
+            return _cors_response({"error": "not found"}, status=404)
+        ext = os.path.splitext(safe)[1].lower().lstrip(".")
+        ctype = {
+            "html": "text/html; charset=utf-8",
+            "css": "text/css; charset=utf-8",
+            "js": "application/javascript; charset=utf-8",
+            "svg": "image/svg+xml",
+            "webmanifest": "application/manifest+json",
+            "json": "application/json",
+            "png": "image/png",
+        }.get(ext, "application/octet-stream")
+        headers = {"Content-Type": ctype}
+        if filename == "sw.js":
+            headers["Service-Worker-Allowed"] = "/portal/"
+            headers["Cache-Control"] = "no-cache"
+        with open(safe, "rb") as f:
+            return f.read(), 200, headers
 
     @app.route("/inspector", methods=["GET"])
     def inspector_ui():
@@ -13411,6 +13446,8 @@ if FLASK_OK:
             "chat": _h["chat"],
             "label": _h["label"],
             "chat_ui_max_messages": CHAT_UI_MAX_MESSAGES,
+            "chat_model": MODEL,
+            "current_provider": os.environ.get("MNEME_PROVIDER", "openrouter"),
         })
 
     @app.route("/status", methods=["GET"])
