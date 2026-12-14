@@ -1261,6 +1261,8 @@
 
   function handleToolEvent(ev, row, bubble) {
     if (!ev) return;
+    if (ev.type === "sudo_required" || ev.type === "sudo_resolved"
+        || ev.type === "scope_required" || ev.type === "scope_resolved") return;
     const name = ev.name || ev.tool || "tool";
     if (!liveToolEl) {
       liveToolEl = el("div", "tool-pill");

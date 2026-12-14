@@ -20,6 +20,8 @@ import json
 import shutil
 import subprocess
 import signal
+import tempfile
+import threading
 import time
 import re as _re
 from html import unescape as _unescape
@@ -70,6 +72,8 @@ def set_scope(model_scope=None, browser_root=None):
                 MODEL_SCOPE.append(p)
     if browser_root:
         BROWSER_ROOT = os.path.realpath(os.path.expanduser(str(browser_root)))
+    if model_scope:
+        scope_notify_updated()
 
 
 def _within(path, root):
@@ -156,6 +160,110 @@ def recent_blocked_writes():
 
 def clear_blocked_writes():
     _BLOCKED_WRITES.clear()
+
+
+# ─── Mid-turn scope approval modal plumbing ─────────────────────
+# Mirrors the sudo unlock prompt: when write/edit_file hits a path outside
+# MODEL_SCOPE (but inside BROWSER_ROOT) while a live UI SSE stream is active,
+# emit `scope_required` and block this tool call until the user grants the
+# folder (via POST /fs/scope -> set_scope), allows once (/fs/scope/allow-once),
+# denies (/fs/scope/cancel), or times out — then resume the same turn.
+_SCOPE_LOCK = threading.Lock()
+_SCOPE_WAITERS = {}  # request_id -> {"event": Event, "outcome": str|None, "path": str}
+
+
+def scope_prompt_timeout() -> int:
+    try:
+        return max(10, int(os.environ.get("MNEME_SCOPE_PROMPT_TIMEOUT", "90")))
+    except (ValueError, TypeError):
+        return 90
+
+
+def scope_notify_updated() -> int:
+    """Wake any pending scope prompts whose target path is now writable."""
+    woken = 0
+    with _SCOPE_LOCK:
+        for w in _SCOPE_WAITERS.values():
+            if w["outcome"] is None and _writable(w["path"]):
+                w["outcome"] = "granted"
+                w["event"].set()
+                woken += 1
+    return woken
+
+
+def scope_allow_once(request_id: str) -> dict:
+    """Permit one in-flight out-of-scope write/edit without changing MODEL_SCOPE."""
+    with _SCOPE_LOCK:
+        w = _SCOPE_WAITERS.get(request_id) if request_id else None
+        if not w:
+            return {"ok": False, "error": "no matching pending scope request"}
+        w["outcome"] = "allowed_once"
+        w["event"].set()
+    return {"ok": True, "request_id": request_id, "outcome": "allowed_once"}
+
+
+def scope_cancel_wait(request_id: str = None) -> dict:
+    """Deny/abort one (or all) in-flight scope prompts so write/edit_file returns immediately."""
+    with _SCOPE_LOCK:
+        targets = (
+            [request_id] if (request_id and request_id in _SCOPE_WAITERS)
+            else ([] if request_id else list(_SCOPE_WAITERS.keys()))
+        )
+        for rid in targets:
+            w = _SCOPE_WAITERS.get(rid)
+            if w and w["outcome"] is None:
+                w["outcome"] = "denied"
+                w["event"].set()
+    return {"ok": True, "cancelled": len(targets)}
+
+
+def _request_scope_grant(path: str, tool_name: str) -> str:
+    """If a live UI stream is attached and `path` is inside BROWSER_ROOT, emit
+    `scope_required` and wait for the user's decision.
+    Returns: 'granted' | 'allowed_once' | 'denied' | 'timeout' | 'no_ui' | 'outside_browser'."""
+    real_full = os.path.realpath(os.path.expanduser(str(path)))
+    if _writable(real_full):
+        return "granted"
+    if not _within(real_full, BROWSER_ROOT):
+        return "outside_browser"
+    emitter = _sudo_event_emitter
+    if not emitter:
+        return "no_ui"
+    target_dir = real_full if os.path.isdir(real_full) else (os.path.dirname(real_full) or real_full)
+    req_id = f"scope_{int(time.time() * 1000)}_{threading.get_ident()}"
+    ev = threading.Event()
+    waiter = {"event": ev, "outcome": None, "path": real_full}
+    with _SCOPE_LOCK:
+        if _writable(real_full):
+            return "granted"
+        _SCOPE_WAITERS[req_id] = waiter
+    try:
+        sent = bool(emitter("scope_required", {
+            "request_id": req_id,
+            "tool": tool_name,
+            "path": real_full,
+            "dir": target_dir,
+            "current_scope": list(MODEL_SCOPE),
+            "ts": int(time.time() * 1000),
+        }))
+        if not sent:
+            return "no_ui"
+        ev.wait(timeout=scope_prompt_timeout())
+        outcome = waiter["outcome"]
+        if not outcome:
+            outcome = "granted" if _writable(real_full) else "timeout"
+        try:
+            emitter("scope_resolved", {
+                "request_id": req_id,
+                "outcome": outcome,
+                "ts": int(time.time() * 1000),
+            })
+        except Exception:
+            pass
+        return outcome
+    finally:
+        with _SCOPE_LOCK:
+            _SCOPE_WAITERS.pop(req_id, None)
 
 
 TOOL_INJECT_MIN_SIM = float(os.environ.get("MNEME_TOOL_INJECT_MIN_SIMILARITY", "0.75"))
@@ -483,7 +591,7 @@ NATIVE_BASH_TOOL = {
     "type": "function",
     "function": {
         "name": "bash",
-        "description": "Run a shell command on the Mneme host. Its working directory is the tools directory — the same place the write tool saves relative paths. Use an absolute path inside your writable scope (the model scope or the tools directory) to touch files elsewhere.",
+        "description": "Run a shell command on the Mneme host. Its working directory is the tools directory — the same place the write tool saves relative paths. Use an absolute path inside your writable scope (the model scope or the tools directory) to touch files elsewhere. If a command requires root privileges, run it with `sudo <cmd>` directly — Mneme automatically prompts the user for their sudo password when needed (never ask for a password in chat).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -1180,29 +1288,226 @@ def _bash_log_tail(limit: int = 4000) -> str:
         return ""
 
 
-def _exec_bash(command):
-    """Run a shell command inside a bubblewrap sandbox: the filesystem is
-    read-only except for the model's writable roots (TOOLS_DIR + MODEL_SCOPE).
-    Falls back to a plain subprocess when bwrap is unavailable.
+# ─── In-memory timed sudo unlock (never persisted, never enters memory) ───
+_SUDO_LOCK = threading.Lock()
+_SUDO_PW = None
+_SUDO_EXPIRES = 0.0
+_SUDO_WAITERS = {}  # request_id -> {"event": threading.Event, "outcome": None|"unlocked"|"cancelled"}
+_sudo_event_emitter = None  # fn(event_type: str, payload: dict) -> bool
 
-    stdout+stderr are redirected to a persistent log file (not a pipe) so that
-    background processes — servers the model starts with `&` — keep writing to a
-    place the model can `cat` after this call returns (see ``_bash_log_path``)."""
+_SUDO_CMD_RE = _re.compile(
+    r"(?:^|[;&|(`]\s*|&&\s*|\|\|\s*)(?:env\s+\S+=\S+\s+)*sudo(?:\s|$)"
+)
+_SUDO_NONINTERACTIVE_RE = _re.compile(
+    r"(?:^|[;&|(`]\s*|&&\s*|\|\|\s*)(?:env\s+\S+=\S+\s+)*sudo\s+(?:-\S*[nN]\S*|--non-interactive)(?:\s|$)"
+)
+_SUDO_ERR_RE = _re.compile(
+    r"sudo:\s*(?:a password is required|a terminal is required|no tty present|no askpass)",
+    _re.I,
+)
+
+
+def set_sudo_event_emitter(fn):
+    """Install the proxy's SSE tool-event emitter callback: fn(event_type, payload) -> bool.
+    Returns True when a live UI client is listening on this thread, False otherwise."""
+    global _sudo_event_emitter
+    _sudo_event_emitter = fn
+
+
+def sudo_prompt_timeout() -> int:
     try:
-        workdir = _active_workdir()
-        os.makedirs(workdir, exist_ok=True)
-        os.makedirs(TOOLS_DIR, exist_ok=True)
-        for _sc in MODEL_SCOPE:
-            os.makedirs(_sc, exist_ok=True)
-        os.makedirs(RUNS_ROOT, exist_ok=True)
-        # A writable pip target inside the sandbox so `pip install <lib>` can
-        # succeed despite the read-only root (the default site-packages is
-        # read-only there). PYTHONPATH lets the model import what it installs.
-        pylibs = os.path.join(TOOLS_DIR, "pylibs")
-        os.makedirs(pylibs, exist_ok=True)
+        return max(10, int(os.environ.get("MNEME_SUDO_PROMPT_TIMEOUT", "90")))
+    except (ValueError, TypeError):
+        return 90
+
+
+def sudo_ttl_default() -> int:
+    try:
+        return max(0, int(os.environ.get("MNEME_SUDO_TTL", "900")))
+    except (ValueError, TypeError):
+        return 900
+
+
+def _sudo_get_pw():
+    global _SUDO_PW, _SUDO_EXPIRES
+    with _SUDO_LOCK:
+        if _SUDO_PW and time.monotonic() < _SUDO_EXPIRES:
+            return _SUDO_PW
+        _SUDO_PW = None
+        _SUDO_EXPIRES = 0.0
+        return None
+
+
+def sudo_status() -> dict:
+    global _SUDO_PW, _SUDO_EXPIRES
+    ttl_def = sudo_ttl_default()
+    with _SUDO_LOCK:
+        rem = int(max(0.0, _SUDO_EXPIRES - time.monotonic())) if _SUDO_PW else 0
+        if rem <= 0:
+            _SUDO_PW = None
+            _SUDO_EXPIRES = 0.0
+            rem = 0
+        return {
+            "enabled": ttl_def > 0,
+            "unlocked": bool(_SUDO_PW and rem > 0),
+            "remaining_seconds": rem,
+            "ttl_default": ttl_def,
+            "waiting": bool(_SUDO_WAITERS),
+        }
+
+
+def sudo_lock() -> dict:
+    global _SUDO_PW, _SUDO_EXPIRES
+    with _SUDO_LOCK:
+        _SUDO_PW = None
+        _SUDO_EXPIRES = 0.0
+    return {"ok": True, **sudo_status()}
+
+
+def sudo_cancel_wait(request_id: str = None) -> dict:
+    """Abort one (or all) in-flight sudo unlock prompts so _exec_bash returns immediately."""
+    with _SUDO_LOCK:
+        targets = (
+            [request_id] if (request_id and request_id in _SUDO_WAITERS)
+            else ([] if request_id else list(_SUDO_WAITERS.keys()))
+        )
+        for rid in targets:
+            w = _SUDO_WAITERS.get(rid)
+            if w:
+                w["outcome"] = "cancelled"
+                w["event"].set()
+    return {"ok": True, "cancelled": len(targets)}
+
+
+def _sudo_needs_password_probe() -> bool:
+    """Fast non-interactive check: True if `sudo` requires a password on this host."""
+    real_sudo = shutil.which("sudo")
+    if not real_sudo:
+        return False
+    try:
+        p = subprocess.run(
+            [real_sudo, "-n", "-v"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+        )
+        return p.returncode != 0
+    except Exception:
+        return True
+
+
+def _request_sudo_unlock(command: str) -> str:
+    """If a live UI stream is attached to this thread, emit `sudo_required` and
+    block until the user unlocks, cancels, or times out.
+    Returns: 'unlocked' | 'cancelled' | 'timeout' | 'no_ui' | 'disabled'."""
+    if sudo_ttl_default() <= 0:
+        return "disabled"
+    if _sudo_get_pw():
+        return "unlocked"
+    emitter = _sudo_event_emitter
+    if not emitter:
+        return "no_ui"
+    req_id = f"sudo_{int(time.time() * 1000)}_{threading.get_ident()}"
+    ev = threading.Event()
+    waiter = {"event": ev, "outcome": None}
+    with _SUDO_LOCK:
+        if _SUDO_PW and time.monotonic() < _SUDO_EXPIRES:
+            return "unlocked"
+        _SUDO_WAITERS[req_id] = waiter
+    try:
+        sent = bool(emitter("sudo_required", {
+            "request_id": req_id,
+            "command": (command or "")[:240],
+            "ttl_default": sudo_ttl_default(),
+            "ts": int(time.time() * 1000),
+        }))
+        if not sent:
+            return "no_ui"
+        ev.wait(timeout=sudo_prompt_timeout())
+        outcome = waiter["outcome"]
+        if not outcome:
+            outcome = "unlocked" if _sudo_get_pw() else "timeout"
+        try:
+            emitter("sudo_resolved", {
+                "request_id": req_id,
+                "outcome": outcome,
+                "ts": int(time.time() * 1000),
+            })
+        except Exception:
+            pass
+        return outcome
+    finally:
+        with _SUDO_LOCK:
+            _SUDO_WAITERS.pop(req_id, None)
+
+
+def _sudo_make_askpass(pw: str):
+    """Create a 0700 temp dir with askpass.sh + sudo wrapper (same pattern as extensions).
+    Embeds the shell-quoted password inside the 0700 askpass script rather than exporting
+    it into the child environment so `env`/`printenv` cannot leak it."""
+    import shlex as _shlex
+    real_sudo = shutil.which("sudo")
+    if not real_sudo or not pw:
+        return None, {}
+    d = tempfile.mkdtemp(prefix="mneme-sudo-")
+    os.chmod(d, 0o700)
+    askpass = os.path.join(d, "askpass.sh")
+    with open(askpass, "w", encoding="utf-8") as f:
+        f.write(f"#!/bin/sh\nprintf '%s\\n' {_shlex.quote(pw)}\n")
+    os.chmod(askpass, 0o700)
+    wrap = os.path.join(d, "sudo")
+    with open(wrap, "w", encoding="utf-8") as f:
+        f.write(f"#!/bin/sh\nexec {real_sudo} -A \"$@\"\n")
+    os.chmod(wrap, 0o700)
+    return d, {"SUDO_ASKPASS": askpass}
+
+
+def sudo_unlock(password: str, ttl: int = None) -> dict:
+    """Validate sudo password against the host and cache it in RAM for `ttl` seconds."""
+    global _SUDO_PW, _SUDO_EXPIRES
+    ttl_def = sudo_ttl_default()
+    if ttl_def <= 0:
+        return {"ok": False, "error": "Sudo unlock is disabled (runtime.sudo_ttl=0)."}
+    if not isinstance(password, str) or not password:
+        return {"ok": False, "error": "Password required."}
+    eff_ttl = ttl_def if ttl is None else max(60, min(int(ttl), 3600))
+    real_sudo = shutil.which("sudo")
+    if not real_sudo:
+        return {"ok": False, "error": "sudo is not installed on this host."}
+    ask_dir, extra_env = _sudo_make_askpass(password)
+    try:
         env = dict(os.environ)
-        env["PIP_TARGET"] = pylibs
-        env["PYTHONPATH"] = pylibs + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env.update(extra_env)
+        p = subprocess.run([real_sudo, "-A", "-k", "-v"], env=env,
+                           stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=10)
+        if p.returncode != 0:
+            return {"ok": False, "error": "Incorrect sudo password."}
+    except Exception as e:
+        return {"ok": False, "error": f"sudo check failed: {type(e).__name__}"}
+    finally:
+        if ask_dir:
+            shutil.rmtree(ask_dir, ignore_errors=True)
+    with _SUDO_LOCK:
+        _SUDO_PW = password
+        _SUDO_EXPIRES = time.monotonic() + eff_ttl
+        for w in _SUDO_WAITERS.values():
+            w["outcome"] = "unlocked"
+            w["event"].set()
+    return {"ok": True, **sudo_status()}
+
+
+def _run_bash_once(command, workdir, base_env, sudo_pw):
+    """Run `command` once, optionally wrapping `sudo` with SUDO_ASKPASS.
+    Returns (code, out)."""
+    env = dict(base_env)
+    ask_dir = None
+    try:
+        if sudo_pw:
+            ask_dir, extra_env = _sudo_make_askpass(sudo_pw)
+            if ask_dir:
+                env.update(extra_env)
+                env["PATH"] = ask_dir + os.pathsep + env.get("PATH", "")
         # Yolo ("trust this box") runs bash WITHOUT the bubblewrap sandbox. The
         # sandbox mounts a fresh /proc, so `ss -ltnp` shows LISTEN lines with an
         # empty pid= column — the model can't map a port back to a process. That
@@ -1239,7 +1544,8 @@ def _exec_bash(command):
             # start_new_session puts the bwrap child in its own process group, so a
             # timeout can reap the WHOLE group (bwrap + bash + any `&` background
             # children) instead of orphaning them.
-            p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT,
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                 stdout=logf, stderr=subprocess.STDOUT,
                                  cwd=workdir, env=env, start_new_session=True)
             try:
                 p.wait(timeout=BASH_TIMEOUT)
@@ -1257,7 +1563,87 @@ def _exec_bash(command):
                 code = -1
         with open(log_path, "rb") as f:
             f.seek(start)
-            out = f.read().decode("utf-8", errors="replace").rstrip()
+            raw_out = f.read()
+        out = raw_out.decode("utf-8", errors="replace").rstrip()
+        if sudo_pw and sudo_pw in out:
+            out = out.replace(sudo_pw, "[REDACTED]")
+            try:
+                pw_bytes = sudo_pw.encode("utf-8")
+                with open(log_path, "r+b") as wf:
+                    wf.seek(start)
+                    wf.write(raw_out.replace(pw_bytes, b"[REDACTED]"))
+                    wf.truncate()
+            except OSError:
+                pass
+        return code, out
+    finally:
+        if ask_dir:
+            shutil.rmtree(ask_dir, ignore_errors=True)
+
+
+def _exec_bash(command):
+    """Run a shell command inside a bubblewrap sandbox: the filesystem is
+    read-only except for the model's writable roots (TOOLS_DIR + MODEL_SCOPE).
+    Falls back to a plain subprocess when bwrap is unavailable.
+
+    stdout+stderr are redirected to a persistent log file (not a pipe) so that
+    background processes — servers the model starts with `&` — keep writing to a
+    place the model can `cat` after this call returns (see ``_bash_log_path``)."""
+    try:
+        workdir = _active_workdir()
+        os.makedirs(workdir, exist_ok=True)
+        os.makedirs(TOOLS_DIR, exist_ok=True)
+        for _sc in MODEL_SCOPE:
+            os.makedirs(_sc, exist_ok=True)
+        os.makedirs(RUNS_ROOT, exist_ok=True)
+        # A writable pip target inside the sandbox so `pip install <lib>` can
+        # succeed despite the read-only root (the default site-packages is
+        # read-only there). PYTHONPATH lets the model import what it installs.
+        pylibs = os.path.join(TOOLS_DIR, "pylibs")
+        os.makedirs(pylibs, exist_ok=True)
+        base_env = dict(os.environ)
+        base_env["PIP_TARGET"] = pylibs
+        base_env["PYTHONPATH"] = pylibs + (os.pathsep + base_env["PYTHONPATH"] if base_env.get("PYTHONPATH") else "")
+
+        sudo_pw = _sudo_get_pw()
+        prompted = False
+        is_explicit_sudo = bool(_SUDO_CMD_RE.search(command or ""))
+        is_noninteractive = bool(_SUDO_NONINTERACTIVE_RE.search(command or ""))
+
+        # Proactive prompt: if the command explicitly invokes `sudo` (without -n),
+        # sudo is currently locked, and the host actually requires a password,
+        # pop up the UI modal BEFORE running so compound commands don't run twice.
+        if (not sudo_pw and is_explicit_sudo and not is_noninteractive
+                and sudo_ttl_default() > 0 and _sudo_needs_password_probe()):
+            outcome = _request_sudo_unlock(command)
+            if outcome == "unlocked":
+                sudo_pw = _sudo_get_pw()
+                prompted = True
+            elif outcome == "cancelled":
+                return "[exit 1]\nsudo unlock cancelled by user."
+            elif outcome == "timeout":
+                return f"[exit 1]\nsudo unlock timed out after {sudo_prompt_timeout()}s."
+            # outcome in ("no_ui", "disabled") -> fall through and run normally
+
+        code, out = _run_bash_once(command, workdir, base_env, sudo_pw)
+
+        # Reactive prompt: e.g. a script invoked `sudo` internally and hit a
+        # password/TTY error while sudo was locked. Prompt once and retry.
+        if (code != 0 and not sudo_pw and not prompted and not is_noninteractive
+                and out and _SUDO_ERR_RE.search(out)):
+            outcome = _request_sudo_unlock(command)
+            if outcome == "unlocked":
+                sudo_pw = _sudo_get_pw()
+                code, out = _run_bash_once(command, workdir, base_env, sudo_pw)
+            elif outcome == "cancelled":
+                out = (out + "\n[mneme: sudo unlock cancelled by user]").strip()
+            elif outcome == "timeout":
+                out = (out + f"\n[mneme: sudo unlock timed out after {sudo_prompt_timeout()}s]").strip()
+            elif outcome == "no_ui":
+                out = (out + "\n[mneme: sudo is locked — unlock via the 🔒 sudo button or POST /sudo/unlock]").strip()
+        elif code != 0 and not sudo_pw and is_noninteractive and out and _SUDO_ERR_RE.search(out):
+            out = (out + "\n[mneme: sudo is locked — run `sudo <cmd>` without `-n` to trigger the user sudo password prompt]").strip()
+
         if code == -1:
             return f"[bash timeout after {BASH_TIMEOUT}s — full output in bash_output.log]"
         return f"[exit {code}]\n{out}" if out else f"[exit {code}] (no output)"
@@ -1274,10 +1660,20 @@ def _exec_write(file_path, content):
         os.makedirs(workdir, exist_ok=True)
         full = file_path if os.path.isabs(file_path) else os.path.join(workdir, file_path)
         if not _writable(full):
-            record_blocked_write(full)
-            return (f"[write blocked: {full} is outside the model write scope "
-                    f"({MODEL_SCOPE}, {TOOLS_DIR}). "
-                    f"Write inside that scope instead.]")
+            outcome = _request_scope_grant(full, "write")
+            if outcome not in ("granted", "allowed_once"):
+                if outcome == "denied":
+                    return (f"[write blocked: user denied write access to {full} "
+                            f"(outside model write scope {MODEL_SCOPE}, {TOOLS_DIR}). "
+                            f"Do not retry this path unless the user asks.]")
+                record_blocked_write(full)
+                if outcome == "timeout":
+                    return (f"[write blocked: write scope approval timed out after "
+                            f"{scope_prompt_timeout()}s for {full} "
+                            f"(outside model write scope {MODEL_SCOPE}, {TOOLS_DIR}).]")
+                return (f"[write blocked: {full} is outside the model write scope "
+                        f"({MODEL_SCOPE}, {TOOLS_DIR}). "
+                        f"Write inside that scope instead.]")
         os.makedirs(os.path.dirname(full) or workdir, exist_ok=True)
         with open(full, "w", encoding="utf-8") as f:
             f.write(content)
@@ -1296,9 +1692,19 @@ def _exec_edit_file(file_path, old_string, new_string, expected_replacements=1):
         os.makedirs(workdir, exist_ok=True)
         full = file_path if os.path.isabs(file_path) else os.path.join(workdir, file_path)
         if not _writable(full):
-            record_blocked_write(full)
-            return (f"[edit_file blocked: {full} is outside the model write scope "
-                    f"({MODEL_SCOPE}, {TOOLS_DIR}). Edit inside that scope instead.]")
+            outcome = _request_scope_grant(full, "edit_file")
+            if outcome not in ("granted", "allowed_once"):
+                if outcome == "denied":
+                    return (f"[edit_file blocked: user denied write access to {full} "
+                            f"(outside model write scope {MODEL_SCOPE}, {TOOLS_DIR}). "
+                            f"Do not retry this path unless the user asks.]")
+                record_blocked_write(full)
+                if outcome == "timeout":
+                    return (f"[edit_file blocked: write scope approval timed out after "
+                            f"{scope_prompt_timeout()}s for {full} "
+                            f"(outside model write scope {MODEL_SCOPE}, {TOOLS_DIR}).]")
+                return (f"[edit_file blocked: {full} is outside the model write scope "
+                        f"({MODEL_SCOPE}, {TOOLS_DIR}). Edit inside that scope instead.]")
         if not os.path.isfile(full):
             return f"[edit_file: no such file: {file_path}]"
         with open(full, "r", encoding="utf-8", errors="replace") as f:

@@ -49,6 +49,43 @@
   }
   header button:hover { background: var(--accent-soft); border-color: var(--accent); }
   header #settings-btn { font-size: 16px; padding: 6px 10px; }
+  header #sudo-btn.unlocked { border-color: #22c55e; color: #22c55e; }
+  #sudo-modal, #scope-modal {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.55);
+    display: none; align-items: center; justify-content: center; z-index: 200;
+  }
+  #sudo-modal.open, #scope-modal.open { display: flex; }
+  #sudo-modal .box, #scope-modal .box {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px 20px; width: min(420px, 92vw); display: flex; flex-direction: column; gap: 10px;
+  }
+  #sudo-modal h3, #scope-modal h3 { margin: 0; font-size: 15px; }
+  #sudo-modal p, #scope-modal p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+  #sudo-modal #sudo-cmd, #scope-modal #scope-path {
+    display: none; font-size: 12px; color: var(--fg); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    word-break: break-all; max-height: 110px; overflow-y: auto;
+  }
+  #scope-modal #scope-path { display: block; }
+  #sudo-modal #sudo-cmd .lbl, #scope-modal #scope-path .lbl {
+    display: block; font-family: inherit; font-size: 11px; color: var(--muted);
+    margin-bottom: 4px;
+  }
+  #scope-modal #scope-path .sub {
+    display: block; margin-top: 6px; font-size: 11px; color: var(--muted);
+  }
+  #sudo-modal input, #sudo-modal select {
+    background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 13px; width: 100%; box-sizing: border-box;
+  }
+  #sudo-modal .err, #scope-modal .err { font-size: 12px; color: #ef4444; min-height: 16px; }
+  #sudo-modal .row, #scope-modal .row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
+  #sudo-modal button, #scope-modal button {
+    background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer;
+  }
+  #sudo-modal button.primary, #scope-modal button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 
   /* settings popover */
   #settings {
@@ -581,12 +618,48 @@ header .model:hover { color: var(--accent); }
     <span class="bmodel" title="labeler"><span class="status-dot" id="label-dot"></span><span class="bname" id="label-name">…</span></span>
   </span>
   <div class="spacer"></div>
+  <button id="sudo-btn" title="Unlock sudo for agent bash commands (in-memory only, never saved to memory)">🔒 <span class="btn-label">sudo</span></button>
   <button id="settings-btn" title="Display settings">⚙</button>
   <button id="convs-btn" title="Conversation history">☰ <span class="btn-label">History</span></button>
   <button id="new-chat" title="Start a new conversation">New chat</button>
   <button id="harness-btn" title="Harness runs + commands">⚡ Runs</button>
 </header>
 <nav class="mneme-nav"></nav>
+
+<div id="sudo-modal" role="dialog" aria-modal="true" aria-label="Unlock sudo">
+  <div class="box">
+    <h3 id="sudo-title">Unlock sudo</h3>
+    <p>Held in proxy RAM only — never written to disk, chat history, or memory chunks. Clears automatically when the timer expires or the proxy restarts.</p>
+    <div id="sudo-cmd"></div>
+    <input type="password" id="sudo-pw" placeholder="sudo password" autocomplete="off">
+    <select id="sudo-ttl" title="Auto-lock duration">
+      <option value="300">5 minutes</option>
+      <option value="900" selected>15 minutes</option>
+      <option value="1800">30 minutes</option>
+      <option value="3600">60 minutes</option>
+    </select>
+    <div class="err" id="sudo-err"></div>
+    <div class="row">
+      <button type="button" id="sudo-lock-btn" style="display:none;margin-right:auto">Lock now</button>
+      <button type="button" id="sudo-cancel">Cancel</button>
+      <button type="button" id="sudo-submit" class="primary">Unlock</button>
+    </div>
+  </div>
+</div>
+
+<div id="scope-modal" role="dialog" aria-modal="true" aria-label="Allow write outside scope">
+  <div class="box">
+    <h3 id="scope-title">Write outside model scope</h3>
+    <p>The model wants to write outside its current write scope. Approve to let this turn continue automatically.</p>
+    <div id="scope-path"></div>
+    <div class="err" id="scope-err"></div>
+    <div class="row">
+      <button type="button" id="scope-deny">Deny</button>
+      <button type="button" id="scope-once" title="Allow only this single write without changing your saved model write scope">Allow once</button>
+      <button type="button" id="scope-grant" class="primary" title="Set model write scope to this folder and continue">Grant folder &amp; continue</button>
+    </div>
+  </div>
+</div>
 
 <div id="settings">
   <div class="heading">Display</div>
@@ -858,7 +931,36 @@ function clearLiveTool() {
 }
 
 function handleToolEvent(evt) {
-  if (!evt || !evt.type || optTools.value === "off") return;
+  if (!evt || !evt.type) return;
+  if (evt.type === "sudo_required") {
+    openSudoModal({ requestId: evt.request_id, command: evt.command });
+    return;
+  }
+  if (evt.type === "sudo_resolved") {
+    if (_sudoPendingReqId && (!evt.request_id || _sudoPendingReqId === evt.request_id)) {
+      _sudoPendingReqId = null;
+      closeSudoModal(false);
+    }
+    return;
+  }
+  if (evt.type === "scope_required") {
+    openScopeModal({
+      requestId: evt.request_id,
+      tool: evt.tool,
+      path: evt.path,
+      dir: evt.dir,
+      currentScope: evt.current_scope,
+    });
+    return;
+  }
+  if (evt.type === "scope_resolved") {
+    if (_scopePendingReqId && (!evt.request_id || _scopePendingReqId === evt.request_id)) {
+      _scopePendingReqId = null;
+      closeScopeModal(false);
+    }
+    return;
+  }
+  if (optTools.value === "off") return;
   if (evt.type === "start") {
     clearLiveTool();
     liveTool = { el: el("div", "toolcall-line live"), startTs: evt.ts || Date.now() };
@@ -919,6 +1021,8 @@ function clearPending() {
 
 async function stopTurn() {
   // Abort the client request AND tell the server to halt the in-flight turn.
+  if (_sudoPendingReqId) closeSudoModal(true);
+  if (_scopePendingReqId) closeScopeModal(true);
   if (controller) controller.abort();
   try { await fetch("/cancel", { method: "POST" }); } catch (e) {}
 }
@@ -1510,7 +1614,7 @@ function toast(msg) {
 }
 
 async function setScope(path) {
-  if (!path) return;
+  if (!path) return { ok: false, error: "missing path" };
   try {
     const r = await fetch("/fs/scope", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) });
     const d = await r.json();
@@ -1518,10 +1622,16 @@ async function setScope(path) {
       fbModelScope = d.model_scope;
       toast("Write scope set to " + d.model_scope);
       fsList(fbCurrent);   // refresh rw/ro badges
+      return d;
     } else {
-      toast("Set scope failed: " + (d.error || r.status));
+      const err = d.error || ("HTTP " + r.status);
+      toast("Set scope failed: " + err);
+      return { ok: false, error: err };
     }
-  } catch (e) { toast("Set scope failed: " + e.message); }
+  } catch (e) {
+    toast("Set scope failed: " + e.message);
+    return { ok: false, error: e.message };
+  }
 }
 
 function fsList(path) {
@@ -2109,11 +2219,231 @@ function renderStatus(d) {
   document.getElementById("backend-row").style.display = showBackends ? "" : "none";
 }
 
+// ── sudo unlock modal (in-memory only, never enters chat/memory) ─
+const sudoBtn = document.getElementById("sudo-btn");
+const sudoModal = document.getElementById("sudo-modal");
+const sudoTitle = document.getElementById("sudo-title");
+const sudoCmdBox = document.getElementById("sudo-cmd");
+const sudoPw = document.getElementById("sudo-pw");
+const sudoTtl = document.getElementById("sudo-ttl");
+const sudoErr = document.getElementById("sudo-err");
+const sudoLockBtn = document.getElementById("sudo-lock-btn");
+const sudoSubmitBtn = document.getElementById("sudo-submit");
+let _sudoUnlocked = false;
+let _sudoPendingReqId = null;
+
+function renderSudo(s) {
+  if (!sudoBtn || !s) return;
+  if (s.enabled === false) { sudoBtn.style.display = "none"; return; }
+  sudoBtn.style.display = "";
+  _sudoUnlocked = !!s.unlocked;
+  sudoBtn.classList.toggle("unlocked", _sudoUnlocked);
+  if (_sudoUnlocked) {
+    const mins = Math.max(1, Math.ceil((s.remaining_seconds || 0) / 60));
+    sudoBtn.innerHTML = `🔓 <span class="btn-label">sudo ${mins}m</span>`;
+    sudoBtn.title = `sudo unlocked (${mins}m remaining) — click to extend or lock`;
+  } else {
+    sudoBtn.innerHTML = `🔒 <span class="btn-label">sudo</span>`;
+    sudoBtn.title = "Unlock sudo for agent bash commands (in-memory only, never saved to memory)";
+  }
+}
+
+async function pollSudo() {
+  try {
+    const r = await fetch("/sudo/status");
+    if (r.ok) renderSudo(await r.json());
+  } catch (e) {}
+}
+
+function openSudoModal(opts) {
+  const reqId = opts && opts.requestId ? opts.requestId : null;
+  const cmd = opts && opts.command ? String(opts.command) : "";
+  _sudoPendingReqId = reqId;
+  sudoErr.textContent = "";
+  sudoPw.value = "";
+  if (reqId) {
+    sudoTitle.textContent = "Sudo password required";
+    sudoSubmitBtn.textContent = "Unlock & continue";
+    sudoCmdBox.innerHTML = "";
+    const lbl = document.createElement("span");
+    lbl.className = "lbl";
+    lbl.textContent = "Command waiting for root:";
+    const code = document.createElement("span");
+    code.textContent = cmd || "sudo";
+    sudoCmdBox.appendChild(lbl);
+    sudoCmdBox.appendChild(code);
+    sudoCmdBox.style.display = "block";
+    sudoLockBtn.style.display = "none";
+  } else {
+    sudoTitle.textContent = "Unlock sudo";
+    sudoSubmitBtn.textContent = "Unlock";
+    sudoCmdBox.style.display = "none";
+    sudoCmdBox.textContent = "";
+    sudoLockBtn.style.display = _sudoUnlocked ? "" : "none";
+  }
+  sudoModal.classList.add("open");
+  setTimeout(() => sudoPw.focus(), 20);
+}
+function closeSudoModal(cancelled) {
+  const pending = _sudoPendingReqId;
+  _sudoPendingReqId = null;
+  sudoPw.value = "";
+  sudoCmdBox.style.display = "none";
+  sudoModal.classList.remove("open");
+  if (cancelled && pending) {
+    fetch("/sudo/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request_id: pending }),
+    }).catch(() => {});
+  }
+}
+
+sudoBtn.addEventListener("click", () => openSudoModal());
+document.getElementById("sudo-cancel").addEventListener("click", () => closeSudoModal(true));
+sudoModal.addEventListener("click", (e) => { if (e.target === sudoModal) closeSudoModal(true); });
+sudoLockBtn.addEventListener("click", async () => {
+  try {
+    const r = await fetch("/sudo/lock", { method: "POST" });
+    if (r.ok) renderSudo(await r.json());
+  } catch (e) {}
+  closeSudoModal(false);
+});
+async function submitSudoUnlock() {
+  const pw = sudoPw.value;
+  if (!pw) { sudoErr.textContent = "Enter your sudo password."; return; }
+  sudoErr.textContent = "Checking…";
+  try {
+    const r = await fetch("/sudo/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pw, ttl: parseInt(sudoTtl.value, 10) || 900 }),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) {
+      sudoErr.textContent = d.error || "Unlock failed.";
+      return;
+    }
+    renderSudo(d);
+    closeSudoModal(false);
+  } catch (e) {
+    sudoErr.textContent = "Request failed.";
+  }
+}
+sudoSubmitBtn.addEventListener("click", submitSudoUnlock);
+sudoPw.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); submitSudoUnlock(); }
+  else if (e.key === "Escape") closeSudoModal(true);
+});
+
+// ── mid-turn write-scope approval modal ──────────────────────────
+const scopeModal = document.getElementById("scope-modal");
+const scopeTitle = document.getElementById("scope-title");
+const scopePathBox = document.getElementById("scope-path");
+const scopeErr = document.getElementById("scope-err");
+const scopeDenyBtn = document.getElementById("scope-deny");
+const scopeOnceBtn = document.getElementById("scope-once");
+const scopeGrantBtn = document.getElementById("scope-grant");
+let _scopePendingReqId = null;
+let _scopePendingDir = "";
+
+function openScopeModal(opts) {
+  const reqId = opts && opts.requestId ? opts.requestId : null;
+  const tool = (opts && opts.tool) || "write";
+  const fullPath = (opts && opts.path) || "";
+  const dir = (opts && opts.dir) || fullPath;
+  _scopePendingReqId = reqId;
+  _scopePendingDir = dir;
+  scopeErr.textContent = "";
+  scopeDenyBtn.disabled = false;
+  scopeOnceBtn.disabled = false;
+  scopeGrantBtn.disabled = false;
+  scopeTitle.textContent = tool === "edit_file" ? "Edit outside model scope" : "Write outside model scope";
+  scopePathBox.innerHTML = "";
+  const lbl = document.createElement("span");
+  lbl.className = "lbl";
+  lbl.textContent = `Tool (${tool}) wants to modify:`;
+  const target = document.createElement("span");
+  target.textContent = fullPath || dir;
+  scopePathBox.appendChild(lbl);
+  scopePathBox.appendChild(target);
+  if (dir && dir !== fullPath) {
+    const sub = document.createElement("span");
+    sub.className = "sub";
+    sub.textContent = "Folder scope: " + dir;
+    scopePathBox.appendChild(sub);
+  }
+  scopeModal.classList.add("open");
+  setTimeout(() => scopeGrantBtn.focus(), 20);
+}
+
+function closeScopeModal(cancelled) {
+  const pending = _scopePendingReqId;
+  _scopePendingReqId = null;
+  _scopePendingDir = "";
+  scopeModal.classList.remove("open");
+  if (cancelled && pending) {
+    fetch("/fs/scope/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request_id: pending }),
+    }).catch(() => {});
+  }
+}
+
+scopeDenyBtn.addEventListener("click", () => closeScopeModal(true));
+scopeModal.addEventListener("click", (e) => { if (e.target === scopeModal) closeScopeModal(true); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && _scopePendingReqId && scopeModal.classList.contains("open")) {
+    e.preventDefault();
+    closeScopeModal(true);
+  }
+});
+
+scopeOnceBtn.addEventListener("click", async () => {
+  const reqId = _scopePendingReqId;
+  if (!reqId) { closeScopeModal(false); return; }
+  scopeErr.textContent = "Allowing…";
+  scopeDenyBtn.disabled = scopeOnceBtn.disabled = scopeGrantBtn.disabled = true;
+  try {
+    const r = await fetch("/fs/scope/allow-once", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request_id: reqId }),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) {
+      scopeErr.textContent = d.error || "Allow failed.";
+      scopeDenyBtn.disabled = scopeOnceBtn.disabled = scopeGrantBtn.disabled = false;
+      return;
+    }
+    closeScopeModal(false);
+  } catch (e) {
+    scopeErr.textContent = "Request failed.";
+    scopeDenyBtn.disabled = scopeOnceBtn.disabled = scopeGrantBtn.disabled = false;
+  }
+});
+
+scopeGrantBtn.addEventListener("click", async () => {
+  const dir = _scopePendingDir;
+  if (!dir) { closeScopeModal(false); return; }
+  scopeErr.textContent = "Updating scope…";
+  scopeDenyBtn.disabled = scopeOnceBtn.disabled = scopeGrantBtn.disabled = true;
+  const res = await setScope(dir);
+  if (!res || !res.ok) {
+    scopeErr.textContent = (res && res.error) || "Set scope failed.";
+    scopeDenyBtn.disabled = scopeOnceBtn.disabled = scopeGrantBtn.disabled = false;
+    return;
+  }
+  closeScopeModal(false);
+});
+
 async function pollStatus() {
   try {
     const r = await fetch("/status");
     renderStatus(await r.json());
   } catch (e) {}
+  pollSudo();
 }
 
 setInterval(pollStatus, 10000);

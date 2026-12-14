@@ -330,6 +330,7 @@ _CONFIG_ENV_MAP = {
     "runtime.hot_reload": "MNEME_HOT_RELOAD",
     "runtime.local_only": "MNEME_LOCAL_ONLY",
     "runtime.yolo": "MNEME_YOLO",
+    "runtime.sudo_ttl": "MNEME_SUDO_TTL",
     "runtime.access_log": "MNEME_ACCESS_LOG",
     "runtime.debug_dump": "MNEME_DEBUG_DUMP",
     "runtime.brownout_ram_pct": "MNEME_BROWNOUT_RAM_PCT",
@@ -3086,17 +3087,19 @@ def _sanitize_args(args):
     return args
 
 
-def _emit_tool_event(event_type: str, payload: dict) -> None:
-    """Emit a tool lifecycle event ('start'/'end') to the streaming sink. Only
-    the chat SSE endpoint installs a tool sink; harness/background threads have
-    none, so this no-ops there (the harness has its own _run_live tool_call
-    stream)."""
+def _emit_tool_event(event_type: str, payload: dict) -> bool:
+    """Emit a tool lifecycle event ('start'/'end'/'sudo_required'/'sudo_resolved'/
+    'scope_required'/'scope_resolved') to the streaming sink. Only the chat SSE
+    endpoint installs a tool sink; harness/background threads have none, so this
+    returns False and no-ops there."""
     cb = getattr(_stream_local, "tool_sink", None)
     if cb:
         try:
             cb(event_type, payload)
+            return True
         except Exception:
-            pass
+            return False
+    return False
 
 
 def _emit_tool_start(name, args):
@@ -3859,6 +3862,7 @@ def embed(text: str, *, bypass_cache: bool = False):
 
 mntools.embed = embed  # bind the tool system's embed function
 mntools.set_health_provider(_memory_health)  # bind the tool system's health snapshot
+mntools.set_sudo_event_emitter(_emit_tool_event)  # pop sudo modal mid-turn over SSE
 
 
 # ─── Memory curation hooks ───────────────────────────────────────────────
@@ -12858,6 +12862,8 @@ if FLASK_OK:
     @app.route("/cancel", methods=["POST"])
     def cancel_turn():
         _cancel_event.set()
+        mntools.sudo_cancel_wait()
+        mntools.scope_cancel_wait()
         return _cors_response({"ok": True})
 
     # ── Filesystem browser (scoped to filesystem.browser_root) ──
@@ -13092,6 +13098,23 @@ if FLASK_OK:
         persisted = _persist_model_scope(target)
         print(f"  [FS-SCOPE] model_scope -> {target} (persisted={persisted})", flush=True)
         return _cors_response({"ok": True, "model_scope": target, "persisted": persisted})
+
+    @app.route("/fs/scope/allow-once", methods=["POST"])
+    def fs_scope_allow_once():
+        """Approve a single pending mid-turn write/edit without changing model_scope."""
+        data = request.get_json(force=True, silent=True) or {}
+        rid = (data.get("request_id") or "").strip()
+        if not rid:
+            return _cors_response({"ok": False, "error": "missing request_id"}, 400)
+        res = mntools.scope_allow_once(rid)
+        return _cors_response(res, 200 if res.get("ok") else 404)
+
+    @app.route("/fs/scope/cancel", methods=["POST"])
+    def fs_scope_cancel():
+        """Deny/abort one (or all) pending mid-turn scope approval prompts."""
+        data = request.get_json(force=True, silent=True) or {}
+        rid = (data.get("request_id") or "").strip() or None
+        return _cors_response(mntools.scope_cancel_wait(rid))
 
     @app.route("/fs/blocked", methods=["GET"])
     def fs_blocked():
@@ -13786,6 +13809,28 @@ if FLASK_OK:
             "messages": parts,
         })
 
+
+    @app.route("/sudo/status", methods=["GET"])
+    def sudo_status_route():
+        return _cors_response(mntools.sudo_status())
+
+    @app.route("/sudo/unlock", methods=["POST"])
+    def sudo_unlock_route():
+        data = request.get_json(silent=True) or {}
+        pw = data.get("password") or ""
+        ttl = data.get("ttl")
+        res = mntools.sudo_unlock(pw, ttl=ttl)
+        return _cors_response(res, status=200 if res.get("ok") else 400)
+
+    @app.route("/sudo/lock", methods=["POST"])
+    def sudo_lock_route():
+        return _cors_response(mntools.sudo_lock())
+
+    @app.route("/sudo/cancel", methods=["POST"])
+    def sudo_cancel_route():
+        data = request.get_json(silent=True) or {}
+        rid = data.get("request_id") or None
+        return _cors_response(mntools.sudo_cancel_wait(rid))
 
     @app.route("/health", methods=["GET"])
     def health():
