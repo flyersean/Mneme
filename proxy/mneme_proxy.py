@@ -308,6 +308,7 @@ _CONFIG_ENV_MAP = {
     "tools.read_tool": "MNEME_TOOL_READ_TOOL",
     "tools.read_file": "MNEME_TOOL_READ_FILE",
     "tools.fetch_url": "MNEME_TOOL_FETCH_URL",
+    "tools.fetch_url_auto_fallback": "MNEME_FETCH_URL_AUTO_FALLBACK",
     "tools.web_search": "MNEME_TOOL_WEB_SEARCH",
     "tools.inspect_run": "MNEME_TOOL_INSPECT_RUN",
     "tools.start_run": "MNEME_TOOL_START_RUN",
@@ -321,6 +322,7 @@ _CONFIG_ENV_MAP = {
     "tools.export_skill": "MNEME_TOOL_EXPORT_SKILL",
     "tools.restore_skill": "MNEME_TOOL_RESTORE_SKILL",
     "tools.bash": "MNEME_TOOL_BASH",
+    "tools.python": "MNEME_TOOL_PYTHON",
     "tools.write": "MNEME_TOOL_WRITE",
     "tools.edit_file": "MNEME_TOOL_EDIT_FILE",
     "tools.get_time": "MNEME_TOOL_GET_TIME",
@@ -368,6 +370,7 @@ _CONFIG_ENV_MAP = {
     "agent.mode": "MNEME_AGENT_MODE",
     "agent.profile": "MNEME_AGENT_PROFILE",
     "agent.instance_profile": "MNEME_AGENT_INSTANCE_PROFILE",
+    "agent.reasoning_discipline": "MNEME_AGENT_REASONING_DISCIPLINE",
     "harness.max_steps": "MNEME_HARNESS_MAX_STEPS",
     "harness.max_turns": "MNEME_HARNESS_FREE_FORM_MAX_TURNS",
     "harness.max_failures": "MNEME_HARNESS_MAX_FAILURES",
@@ -841,6 +844,7 @@ _AGENT_ENV_MAP = {
     "mode": "MNEME_AGENT_MODE",
     "profile": "MNEME_AGENT_PROFILE",
     "instance_profile": "MNEME_AGENT_INSTANCE_PROFILE",
+    "reasoning_discipline": "MNEME_AGENT_REASONING_DISCIPLINE",
 }
 _RUNTIME_HOT_ENV_MAP = {
     "yolo": "MNEME_YOLO",
@@ -4359,6 +4363,10 @@ def _instance_profile() -> str:
         return ""
     try:
         bits = []
+        if MODEL:
+            bits.append("model=" + MODEL)
+        if MNEME_BACKEND:
+            bits.append("backend=" + MNEME_BACKEND)
         _prof = _agent_profile()
         if _prof:
             bits.append("profile=" + _prof)
@@ -4410,6 +4418,10 @@ def _system_prompt_block() -> str:
     _profile = _instance_profile()
     if _profile:
         block += _profile + "\n"
+    if (os.environ.get("MNEME_AGENT_REASONING_DISCIPLINE") or "1") != "0":
+        _rd = _load_instruction("reasoning_discipline")
+        if _rd:
+            block += _rd + "\n\n"
     # Capability index sits between the mission and the memory manual: it is
     # task-shaping ("check the config before coding"), not memory mechanics, so it
     # belongs with the mission rather than buried in the manual below.

@@ -82,6 +82,25 @@ DEFAULT_INSTRUCTIONS = {
     # instance is never primed to "run the build and the tests".
     "agent_mode_coding": _read_shipped_md("agent_mode_coding", ""),
     "agent_mode_conversational": _read_shipped_md("agent_mode_conversational", ""),
+    "reasoning_discipline": (
+        "=== LOOKUP & COMPUTATION DISCIPLINE ===\n"
+        "- Lookup vs. recall: if a question depends on current, recent, or changing facts "
+        "(prices, versions, release dates, schedules, live status, or specific numbers), "
+        "use web_search + fetch_url or get_time instead of recalling from memory.\n"
+        "- Compute, don't recall: for arithmetic, unit conversions, date math, percentages, "
+        "or data analysis, run code with the `python` tool (or `bash`) and report the exact "
+        "result rather than calculating in your head."
+    ),
+    "harness_research_goal": (
+        "DEEP RESEARCH MODE — produce a thorough, cited report answering:\n"
+        "{{goal}}\n\n"
+        "Method:\n"
+        "1. Decompose the question into sub-questions and run targeted web_search queries.\n"
+        "2. For every promising result, call fetch_url to read the primary source (never cite snippets alone).\n"
+        "3. Cross-check key numbers, dates, and claims across at least two independent sources when possible.\n"
+        "4. Write a clear, structured final report (and save it as research_report.md in the workspace) "
+        "with inline [source: <url>] citations for every specific factual claim and a Sources list at the end."
+    ),
     "explore": (
         "\n\n=== EXPLORE DIRECTIVE (user-requested) ===\n"
         "The user explicitly asked you to try a NEW method not covered by your "
@@ -350,6 +369,8 @@ INSTRUCTION_META = {
     "capability_index": ("always — compact 'already a setting' index, injected between the mission and the memory manual", "", "_system_prompt_block"),
     "agent_mode_coding": ("agent.mode is coding (or auto with the harness enabled) — coding-agent behaviour line", "", "_system_prompt_block"),
     "agent_mode_conversational": ("agent.mode is conversational — chat-assistant behaviour line", "", "_system_prompt_block"),
+    "reasoning_discipline": ("always (unless agent.reasoning_discipline=false) — lookup-vs-recall & compute-don't-recall discipline", "", "_system_prompt_block"),
+    "harness_research_goal": ("start_run(..., mode='research') — wraps a research goal into a cited multi-step deep-research run", "{{goal}}", "_exec_start_run"),
     "explore": ("user explicitly asks for a NEW method", "", "_explore_directive"),
     "capability_edge": ("task type is a flagged edge → hard stop: build/reuse", "{{problem_type}}", "_capability_directive"),
     "overcome": ("model is stuck (N consecutive failures / M rounds), hard stop", "{{problem_type}} {{reason}}", "_overcome_directive"),
@@ -389,6 +410,8 @@ INSTRUCTION_ORDER = [
     "capability_index",          # always — "check the config before coding" index
     "agent_mode_coding",         # agent.mode: coding
     "agent_mode_conversational", # agent.mode: conversational
+    "reasoning_discipline",      # always — lookup vs recall + compute don't recall
+    "harness_research_goal",     # start_run(mode='research') — deep research wrapper
     "meta_principles_header",     # always — context build, every turn
     "system_directives_header",   # always — context build, every turn
     "user_preferences_header",    # always — context build, every turn

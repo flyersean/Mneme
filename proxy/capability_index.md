@@ -49,7 +49,7 @@ tools, backend) need a restart. describe_setting tells you which is which.
 === TOOL SURFACE (grouped — so you don't scan 30 names) ===
 
   memory      search_memory · read_chunk · list_chunks · mneme_health
-  files       read_file · read_image · bash · write · edit_file
+  files       read_file · read_image · bash · python · write · edit_file
   web         web_search · fetch_url        (search to DISCOVER, fetch to READ)
   config      list_config_keys · describe_setting   (live values, never stale)
   runs        start_run · inspect_run · pause_run · resume_run · retry_run ·

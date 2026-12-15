@@ -645,6 +645,21 @@ GET_TIME_TOOL = {
     },
 }
 
+PYTHON_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "python",
+        "description": "Run a Python 3 snippet and return stdout/stderr. Use this for arithmetic, unit conversions, date math, percentages, JSON/CSV parsing, or data analysis instead of computing in your head. Runs in the active working directory with the same timeout as bash.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "Python 3 code to execute. Print the result you want returned."},
+            },
+            "required": ["code"],
+        },
+    },
+}
+
 INSPECT_RUN_TOOL = {
     "type": "function",
     "function": {
@@ -682,12 +697,13 @@ START_RUN_TOOL = {
     "type": "function",
     "function": {
         "name": "start_run",
-        "description": "Start a harness run in the background. The harness plans the goal and executes it step by step on its own thread (structured planner/verify by default, or a free-form goal session with free_form=true). Returns immediately with the run id; the run keeps going after your reply. Use inspect_run(run_id=...) to check its status, tasks, errors, or result later. Use this to delegate a long multi-step job (e.g. 'write tests for X and run them', 'refactor Y across the repo') instead of doing it inline.",
+        "description": "Start a harness run in the background. The harness plans the goal and executes it step by step on its own thread (structured planner/verify by default, or a free-form goal session with free_form=true). Set mode='research' for a multi-step deep-research run (search -> read primary sources -> cross-check -> write cited research_report.md). Returns immediately with the run id; the run keeps going after your reply. Use inspect_run(run_id=...) to check its status, tasks, errors, or result later.",
         "parameters": {
             "type": "object",
             "properties": {
                 "goal": {"type": "string", "description": "The goal for the run — a self-contained description of what to accomplish."},
                 "free_form": {"type": "boolean", "description": "True for a free-form goal session (model drives across turns); false/omit for the structured planner/verify run. Default false."},
+                "mode": {"type": "string", "enum": ["default", "research"], "description": "Optional run template. 'research' wraps the goal in the editable harness_research_goal deep-research workflow (search, read primary sources, cite everything)."},
             },
             "required": ["goal"],
         },
@@ -1167,7 +1183,7 @@ def native_exec_names(client_tools):
     if _tool_enabled("get_time"):
         out.add("get_time")
     if os.environ.get("MNEME_YOLO", "0") == "1":
-        for _n in ("bash", "write", "edit_file"):
+        for _n in ("bash", "python", "write", "edit_file"):
             if _tool_enabled(_n):
                 out.add(_n)
         if _tool_enabled("start_run"):
@@ -1178,12 +1194,12 @@ def native_exec_names(client_tools):
                 out.add(_n)
     else:
         if NATIVE_TOOLS_MODE == "on":
-            for _n in ("bash", "write", "edit_file"):
+            for _n in ("bash", "python", "write", "edit_file"):
                 if _tool_enabled(_n):
                     out.add(_n)
         elif NATIVE_TOOLS_MODE != "off":
             client_names = {_tool_name(t) for t in (client_tools or [])}
-            for _n in ("bash", "write", "edit_file"):
+            for _n in ("bash", "python", "write", "edit_file"):
                 if _n not in client_names and _tool_enabled(_n):
                     out.add(_n)
         if _tool_enabled("start_run"):
@@ -1219,12 +1235,12 @@ def assemble_tools(client_tools):
 
     for t in enabled_readonly_tools():
         add(t)
-    _native_defs = {"bash": NATIVE_BASH_TOOL, "write": NATIVE_WRITE_TOOL, "edit_file": EDIT_FILE_TOOL, "get_time": GET_TIME_TOOL, "start_run": START_RUN_TOOL,
+    _native_defs = {"bash": NATIVE_BASH_TOOL, "python": PYTHON_TOOL, "write": NATIVE_WRITE_TOOL, "edit_file": EDIT_FILE_TOOL, "get_time": GET_TIME_TOOL, "start_run": START_RUN_TOOL,
                     "resume_run": RESUME_RUN_TOOL, "replan_run": REPLAN_RUN_TOOL, "note_run": NOTE_RUN_TOOL,
                     "pause_run": PAUSE_RUN_TOOL, "cancel_run": CANCEL_RUN_TOOL, "retry_run": RETRY_RUN_TOOL,
                     "schedule_job": SCHEDULE_JOB_TOOL, "delete_runs": DELETE_RUNS_TOOL, "delete_proxy": DELETE_PROXY_TOOL,
                     "swap_model": SWAP_MODEL_TOOL, "swap_slot": SWAP_SLOT_TOOL}
-    for n in ("bash", "write", "edit_file", "get_time", "start_run", "resume_run", "replan_run", "note_run",
+    for n in ("bash", "python", "write", "edit_file", "get_time", "start_run", "resume_run", "replan_run", "note_run",
               "pause_run", "cancel_run", "retry_run", "schedule_job", "delete_runs", "delete_proxy",
               "swap_model", "swap_slot"):
         if n in native_exec_names(client_tools):
@@ -1783,6 +1799,11 @@ def execute_native_tool(name, args):
         if not _cmd:
             return "[malformed call: bash needs a command argument - you sent %r. Re-read the tool schema and retry.]" % (args,)
         return _exec_bash(_cmd)
+    if name == "python":
+        _code = args.get("code")
+        if not _code:
+            return "[malformed call: python needs a code argument - you sent %r. Re-read the tool schema and retry.]" % (args,)
+        return _exec_python(_code)
     if name == "write":
         _fp = args.get("file_path")
         if not _fp:
@@ -2047,6 +2068,35 @@ def _exec_read_file(path, start=None, end=None):
         return f"[read_file error: {type(e).__name__}: {e}]"
 
 
+def _exec_python(code):
+    """Run a Python 3 snippet in the active workdir and return stdout/stderr."""
+    import sys as _sys
+    wd = _active_workdir()
+    os.makedirs(wd, exist_ok=True)
+    env = os.environ.copy()
+    try:
+        r = subprocess.run(
+            [_sys.executable, "-c", str(code)],
+            cwd=wd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=BASH_TIMEOUT,
+        )
+        out = (r.stdout or "").rstrip()
+        err = (r.stderr or "").rstrip()
+        if r.returncode != 0:
+            body = "\n".join(x for x in (out, err) if x) or "(no output)"
+            return f"[exit {r.returncode}]\n{body}"[:20000]
+        if out and err:
+            return f"{out}\n[stderr]\n{err}"[:20000]
+        return (out or err or "(no output)")[:20000]
+    except subprocess.TimeoutExpired:
+        return f"[python timed out after {BASH_TIMEOUT}s]"
+    except Exception as e:
+        return f"[python error: {type(e).__name__}: {e}]"
+
+
 def _exec_fetch_url(url, render_js=False):
     """Fetch a URL and return clean text (HTML/CSS/JS stripped).
 
@@ -2077,9 +2127,44 @@ def _exec_fetch_url(url, render_js=False):
         text = _unescape(text)
         text = _re.sub(r"[ \t\r\f\v]+", " ", text)
         text = _re.sub(r"\n\s*\n+", "\n", text).strip()
+        if text and len(text) >= 120:
+            return text[:300000]
+        # Auto-fallback for empty / JS-shell pages (configurable via tools.fetch_url_auto_fallback)
+        if os.environ.get("MNEME_FETCH_URL_AUTO_FALLBACK", "1") != "0":
+            rendered = _exec_fetch_url_rendered(url)
+            if rendered and not rendered.startswith("[fetch_url") and len(rendered) > len(text):
+                return rendered
+            ab = _exec_fetch_url_agent_browser(url)
+            if ab and not ab.startswith("[fetch_url") and len(ab) > len(text):
+                return ab
         return text[:300000] if text else "[fetch_url: empty page]"
     except Exception as e:
         return f"[fetch_url error: {type(e).__name__}: {e}]"
+
+
+def _exec_fetch_url_agent_browser(url):
+    """Fallback renderer using `agent-browser` CLI if installed on PATH."""
+    import shutil as _shutil
+    if not _shutil.which("agent-browser"):
+        return "[fetch_url: agent-browser not installed]"
+    try:
+        subprocess.run(["agent-browser", "open", url], capture_output=True, text=True, timeout=25)
+        r = subprocess.run(
+            ["agent-browser", "eval", "document.body ? document.body.innerText : ''"],
+            capture_output=True, text=True, timeout=15,
+        )
+        subprocess.run(["agent-browser", "close"], capture_output=True, text=True, timeout=10)
+        text = (r.stdout or "").strip()
+        if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+            try:
+                text = json.loads(text)
+            except Exception:
+                pass
+        text = _re.sub(r"[ \t\r\f\v]+", " ", text)
+        text = _re.sub(r"\n\s*\n+", "\n", text).strip()
+        return text[:300000] if text else "[fetch_url: agent-browser page is empty]"
+    except Exception as e:
+        return f"[fetch_url agent-browser error: {type(e).__name__}: {e}]"
 
 
 def _exec_fetch_url_rendered(url):
@@ -2373,6 +2458,10 @@ def _exec_start_run(args):
     goal = str(args.get("goal") or "").strip()
     if not goal:
         return "start_run requires a non-empty goal."
+    mode = str(args.get("mode") or "default").strip().lower()
+    if mode == "research":
+        from mneme.instructions import _load_instruction as _load_instr
+        goal = _load_instr("harness_research_goal", vars={"goal": goal}) or goal
     free_form = bool(args.get("free_form"))
     try:
         run = engine.create(goal, free_form=free_form, start=True,
@@ -2805,6 +2894,7 @@ _BUILTIN_TOOL_META = {
     "read_file":             ("files",    "read_file",       None),
     "read_image":            ("files",    "read_image",      None),
     "bash":                  ("files",    "bash",            None),
+    "python":                ("files",    "python",          None),
     "write":                 ("files",    "write",           None),
     "edit_file":             ("files",    "edit_file",       None),
     "get_time":              ("files",    "get_time",        None),
@@ -2840,7 +2930,7 @@ _BUILTIN_TOOL_META = {
 _ALL_BUILTIN_DEFS = (
     list(READONLY_SERVER_TOOLS)
     + [
-        NATIVE_BASH_TOOL, NATIVE_WRITE_TOOL, EDIT_FILE_TOOL, GET_TIME_TOOL,
+        NATIVE_BASH_TOOL, PYTHON_TOOL, NATIVE_WRITE_TOOL, EDIT_FILE_TOOL, GET_TIME_TOOL,
         START_RUN_TOOL, RESUME_RUN_TOOL, REPLAN_RUN_TOOL, NOTE_RUN_TOOL,
         PAUSE_RUN_TOOL, CANCEL_RUN_TOOL, RETRY_RUN_TOOL,
         SCHEDULE_JOB_TOOL, DELETE_RUNS_TOOL, DELETE_PROXY_TOOL,
