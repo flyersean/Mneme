@@ -376,7 +376,7 @@ Full endpoint contract: [`docs/EXTENSION_API.md`](docs/EXTENSION_API.md) and [`A
 | `extensions/` | HTTP extensions: `canvas/`, `swarm/`, `browser/`, `gateways/`, `pi/`, `mind-inject/`, `restart-resume/`, `example-echo/` |
 | `skills/` | Shipped `SKILL.md` playbooks (including `browser-use`, `swarm-creation`, `proxy-delegation`, `skill-creator`, coding workflows) |
 | `scripts/` | `install.sh`, `install_mac.sh`, `mneme`, `mneme_setup.py`, `mneme_connect.py`, `create_instance.py` |
-| `docs/` | Extension API contract, harness user guide & spec, agent architecture reference, model switching notes |
+| `docs/` | Extension API contract, harness user guide & spec, agent architecture reference, model switching notes, and [`IDEAS.md`](docs/IDEAS.md) — things to try that are hard to do anywhere else |
 | `AGENTS.md` | Repo guide written specifically for AI coding agents |
 | `mneme.yaml.example` | Annotated configuration reference |
 | `model_templates.yaml` | Optional model presets |
