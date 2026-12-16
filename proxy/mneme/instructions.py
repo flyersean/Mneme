@@ -51,13 +51,27 @@ _VAR_RE = re.compile(r'\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}')
 _PROXY_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _strip_leading_comments(text: str) -> str:
+    """Drop leading `# ...` developer comment lines (and blank lines between them)
+    from a prompt markdown file without touching `# Heading` lines inside the body."""
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s == "" or s.startswith("#"):
+            i += 1
+        else:
+            break
+    return "\n".join(lines[i:]).strip()
+
+
 def _read_shipped_md(name: str, fallback: str = "") -> str:
     """Read a shipped .md prompt from proxy/ — the code-default for the fixed
     system prompts. Returns `fallback` if the file is missing, so a deleted
     system_prompt.md degrades gracefully instead of injecting an empty prompt."""
     try:
         with open(os.path.join(_PROXY_DIR, name + ".md"), encoding="utf-8") as f:
-            return f.read().strip()
+            return _strip_leading_comments(f.read())
     except Exception as e:
         print(f"  [INSTRUCTIONS][WARN] shipped prompt '{name}.md' missing/unreadable: "
               f"{type(e).__name__}: {e} — using fallback", flush=True)
@@ -638,6 +652,8 @@ def _parse_instruction_file(path):
         m = _FRONTMATTER_RE.match(line)
         if m and not body:
             fm[m.group(1)] = m.group(2).strip()
+        elif not body and (line.strip() == "" or line.lstrip().startswith("#")):
+            continue
         else:
             body.append(line)
     text = "\n".join(body).strip()

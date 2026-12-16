@@ -246,6 +246,8 @@ caps:
   db_msg_cap: 8000           # chars per message stored in SQLite
   compress_threshold: 500    # tool results longer than this (chars) get staged/compressed
   compress_max_tok: 2048     # max tokens for the compression summarizer
+  context_triage: false      # deterministic lossless outbound triage (drops superseded read_file, folds old large tool outputs; never mutates history)
+  triage_min_chars: 1200     # minimum chars before prior-turn tool outputs are folded by context_triage
   max_tool_forward: 12000    # cap on a tool result forwarded to the model (head+tail window)
   tool_followup_tokens: 10000  # tokens reserved for tool results in the input; recent-window = ctx_tokens - completion_reserve - this
   max_server_rounds: 30      # cap on tool-loop rounds per turn (raise for long coding/agent steps)
@@ -365,6 +367,9 @@ harness:
   # Self-improvement. Failures always become L1 knowledge notes (free). reflect: true adds
   # ONE model call after each failed/recovered run to extract LESSON:/SKILL: proposals.
   reflect: false
+  # Tamper-proof test verification: SHA-256 hash matching test files at run start and fail
+  # verification if any baseline test file was modified or deleted during the run.
+  protect_tests: false
   # Highest proposal level applied automatically: 1 = knowledge only, 2 = + skills/strategies
   # (versioned). Levels 3 (prompts/profiles/config) and 4 (code, git branch only) always
   # need explicit approval.

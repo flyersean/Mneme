@@ -286,6 +286,8 @@ _CONFIG_ENV_MAP = {
     "caps.db_msg_cap": "MNEME_DB_MSG_CAP",
     "caps.compress_threshold": "MNEME_COMPRESS_THRESHOLD",
     "caps.compress_max_tok": "MNEME_COMPRESS_MAX_TOK",
+    "caps.context_triage": "MNEME_CONTEXT_TRIAGE",
+    "caps.triage_min_chars": "MNEME_TRIAGE_MIN_CHARS",
     "caps.max_tool_forward": "MNEME_MAX_TOOL_FORWARD",
     "caps.tool_followup_tokens": "MNEME_TOOL_FOLLOWUP_TOKENS",
     "caps.max_server_rounds": "MNEME_MAX_SERVER_ROUNDS",
@@ -358,6 +360,7 @@ _CONFIG_ENV_MAP = {
     "harness.auto_resume": "MNEME_HARNESS_AUTO_RESUME",
     "harness.lease_seconds": "MNEME_HARNESS_LEASE",
     "harness.reflect": "MNEME_HARNESS_REFLECT",
+    "harness.protect_tests": "MNEME_HARNESS_PROTECT_TESTS",
     "harness.auto_apply_level": "MNEME_HARNESS_AUTO_APPLY_LEVEL",
     "harness.scheduler": "MNEME_HARNESS_SCHEDULER",
     "harness.scheduler_tick": "MNEME_HARNESS_SCHEDULER_TICK",
@@ -5731,6 +5734,9 @@ def _query_model_impl(messages: list, system: str = None, temperature: float = N
         keep_n = max(1, MAX_HISTORY_MESSAGES - len(sys_idxs))
         keep_idxs = sys_idxs | set(nonsys_idxs[-keep_n:])
         trimmed = [m for i, m in enumerate(trimmed) if i in keep_idxs]
+    if os.environ.get("MNEME_CONTEXT_TRIAGE", "0") == "1":
+        from mneme.triage import triage_messages as _triage_messages
+        trimmed, _triage_stats = _triage_messages(trimmed)
     msgs = []
     if system:
         msgs.append({"role": "system", "content": system})
@@ -9685,30 +9691,33 @@ def process_chat(messages: list, session_id: str = "default", tools: list = None
     # point of flagging an edge is to overcome it (build/reuse a tool), not just to
     # name it and stop. Stuck-now and known-edge share the same deliberation gate.
     _deliberate = (_stuck or _is_edge) and not _in_build and not _in_reuse
+    _tail_directives = []
     if _in_build:
         _calls = _build_tool_calls(messages)
         if _calls >= BUILD_MAX_TOOL_CALLS:
-            mneme_system += "\n\n" + _build_exhausted_directive(BUILD_MAX_ITERATIONS)
+            _tail_directives.append(_build_exhausted_directive(BUILD_MAX_ITERATIONS))
             print(f"  [BUILD-EXHAUSTED] {_calls} build tool calls — ending build loop", flush=True)
         else:
-            mneme_system += "\n\n" + _build_directive(_calls + 1, BUILD_MAX_TOOL_CALLS)
+            _tail_directives.append(_build_directive(_calls + 1, BUILD_MAX_TOOL_CALLS))
             print(f"  [BUILD] build step {_calls + 1}/{BUILD_MAX_TOOL_CALLS}", flush=True)
     elif _in_reuse:
         _rname, _rpath = _reuse_tool_info(messages, db)
-        mneme_system += "\n\n" + _reuse_directive(_rname, _rpath)
+        _tail_directives.append(_reuse_directive(_rname, _rpath))
         print(f"  [REUSE] run existing tool '{_rname}'", flush=True)
     elif _deliberate:
         if _is_edge:
-            mneme_system += "\n\n" + _capability_directive(cur_ptype)
+            _tail_directives.append(_capability_directive(cur_ptype))
             print(f"  [OVERCOME] known edge '{cur_ptype}' — hard stop, tools removed", flush=True)
         else:
-            mneme_system += "\n\n" + _overcome_directive(cur_ptype, _stuck_reason)
+            _tail_directives.append(_overcome_directive(cur_ptype, _stuck_reason))
             print(f"  [OVERCOME] {_stuck_reason} — hard stop, tools removed", flush=True)
     else:
         _nudge = _tool_failure_nudge(messages)
         if _nudge:
-            mneme_system += "\n\n" + _nudge
+            _tail_directives.append(_nudge)
             print(f"  [TOOL-NUDGE] {_nudge[:60]}...", flush=True)
+    if _tail_directives:
+        dynamic_tail = "\n\n".join(p for p in (dynamic_tail, *_tail_directives) if (p or "").strip())
     insert_at = 0
     for i, m in enumerate(messages):
         if m.get("role") == "system":
@@ -10222,8 +10231,17 @@ def process_chat(messages: list, session_id: str = "default", tools: list = None
         # Compact tool-state summary (suggestion #2): show the model what it just
         # tried and the outcome, so it doesn't repeat a call that already failed.
         # This is STATE, not a directive — the model still decides its own next step.
+        # Replace any prior [recent attempts] message rather than stacking them
+        # across rounds; popping only the trailing summary keeps the entire
+        # [prefix + prior tool calls/results] sequence identical for prompt caching.
         _state = _recent_attempts_summary(_tool_trace)
         if _state:
+            followup = [
+                m for m in followup
+                if not (m.get("role") == "user"
+                        and isinstance(m.get("content"), str)
+                        and m["content"].startswith("[recent attempts]\n"))
+            ]
             followup.append({"role": "user", "content": _state})
 
         # Compact the followup BEFORE re-querying so it never exceeds the budget.

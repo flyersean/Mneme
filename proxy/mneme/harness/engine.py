@@ -341,6 +341,20 @@ class RunEngine:
                 self.ledger.transition(run_id, "running",
                                        event="run_resumed" if resumed else "run_started",
                                        data={"owner": self.owner, "attempt": run.get("attempt", 1)})
+            # Snapshot baseline test-file hashes once per run when harness.protect_tests is on
+            if os.environ.get("MNEME_HARNESS_PROTECT_TESTS", "0") == "1":
+                meta = dict(run.get("meta") or {})
+                if "test_hashes" not in meta:
+                    ws = self.workspace(run_id)
+                    base = ws.ensure().dir("workspace") if ws is not None else None
+                    if base is None:
+                        try:
+                            from mneme.tools import TOOLS_DIR
+                            base = TOOLS_DIR
+                        except Exception:
+                            base = None
+                    meta["test_hashes"] = _verify.snapshot_test_files(base) if base else {}
+                    self.ledger.update_run(run_id, meta=meta)
             if (run.get("meta") or {}).get("free_form"):
                 self._free_form_loop(run_id)
             else:
@@ -777,6 +791,18 @@ class RunEngine:
         criteria = (task.get("instructions") or "").strip() or (task.get("title") or "")
         passed, detail = _verify.run_checks(checks, output, base, judge=self.judge,
                                             evidence=evidence, criteria=criteria)
+        if os.environ.get("MNEME_HARNESS_PROTECT_TESTS", "0") == "1" and base:
+            run = self.ledger.get_run(run_id) or {}
+            baseline = (run.get("meta") or {}).get("test_hashes") or {}
+            if baseline:
+                ok_tests, msg_tests = _verify.check_test_integrity(base, baseline)
+                detail.append({
+                    "check": {"type": "protect_tests", "path": "test_files"},
+                    "passed": ok_tests,
+                    "detail": msg_tests,
+                })
+                if not ok_tests:
+                    passed = False
         if ws is not None:
             summary = "" if passed else _verify.summarize_failures(detail)
             ws.write_stage_check(

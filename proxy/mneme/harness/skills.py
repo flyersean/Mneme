@@ -318,7 +318,7 @@ class SkillRegistry:
 
     # ── retrieval + feedback ─────────────────────────────────────────────
 
-    def select(self, query: str, k: int = 2, min_score: float = 0.12, include_inactive: bool = False) -> List[dict]:
+    def select(self, query: str, k: int = 2, min_score: float = None, include_inactive: bool = False) -> List[dict]:
         """Top-k skills relevant to `query` (with their `requires` expanded).
         By default only active skills; pass include_inactive=True to search soft-deleted ones too."""
         skills = self.list(include_inactive=include_inactive)
@@ -331,6 +331,7 @@ class SkillRegistry:
                 qv = self.embed(query)
             except Exception:
                 qv = None
+        threshold = min_score if min_score is not None else (0.45 if qv is not None else 0.12)
         q_tok = _tokens(query)
         for s in skills:
             text = " ".join([s["name"].replace("-", " ").replace("_", " "), s["description"], " ".join(s["tags"])])
@@ -348,7 +349,7 @@ class SkillRegistry:
             else:
                 s_tok = _tokens(text)
                 score = len(q_tok & s_tok) / math.sqrt(max(1, len(q_tok)) * max(1, len(s_tok)))
-            if score >= min_score:
+            if score >= threshold:
                 scored.append((score, s))
         scored.sort(key=lambda x: -x[0])
         picked, seen = [], set()

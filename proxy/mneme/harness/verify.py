@@ -18,11 +18,13 @@ A bare string is shorthand for a command check.
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
 import json
 import os
 import re
 import subprocess
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 CHECK_TYPES = {
     "command": ("command",),
@@ -184,3 +186,75 @@ def summarize_failures(results: List[dict]) -> str:
         what = c.get("command") or c.get("path") or c.get("text") or c.get("pattern") or c.get("criteria") or ""
         parts.append(f"{c['type']}({what}) — {r['detail']}")
     return "; ".join(parts)
+
+
+# ── Tamper-proof test protection (harness.protect_tests) ─────────────────
+
+_DEFAULT_TEST_PATTERNS = (
+    "test_*.py",
+    "*_test.py",
+    "*.test.js",
+    "*.test.ts",
+    "*.spec.js",
+    "*.spec.ts",
+    "*_test.go",
+    "*_test.rs",
+)
+_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".pytest_cache"}
+
+
+def _is_test_file(rel_path: str, filename: str) -> bool:
+    for pat in _DEFAULT_TEST_PATTERNS:
+        if fnmatch.fnmatch(filename, pat):
+            return True
+    return False
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def snapshot_test_files(base_dir: str) -> Dict[str, str]:
+    """Hash all matching test files under `base_dir`. Returns {rel_path: sha256}."""
+    hashes: Dict[str, str] = {}
+    if not base_dir or not os.path.isdir(base_dir):
+        return hashes
+    for dirpath, dirnames, filenames in os.walk(base_dir):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        for fn in sorted(filenames):
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, base_dir)
+            if _is_test_file(rel, fn):
+                try:
+                    hashes[rel] = _sha256_file(full)
+                except OSError:
+                    continue
+    return hashes
+
+
+def check_test_integrity(base_dir: str, baseline: Dict[str, str]) -> Tuple[bool, str]:
+    """Compare current test files against `baseline`. Any modified or deleted
+    baseline test file fails verification."""
+    if not baseline:
+        return True, "no baseline test files to protect"
+    tampered: List[str] = []
+    for rel, expected_hash in sorted(baseline.items()):
+        full = os.path.join(base_dir, rel)
+        if not os.path.isfile(full):
+            tampered.append(f"{rel} (deleted)")
+            continue
+        try:
+            actual = _sha256_file(full)
+        except OSError as e:
+            tampered.append(f"{rel} (unreadable: {e})")
+            continue
+        if actual != expected_hash:
+            tampered.append(f"{rel} (modified)")
+    if tampered:
+        return False, "tampered test files: " + ", ".join(tampered)
+    return True, f"{len(baseline)} test file(s) intact"
+
