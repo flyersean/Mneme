@@ -599,7 +599,7 @@ def _resolve_provider():
     # here would hand the embed/label OpenRouter connection the chat vendor's
     # credentials — the exact "changing chat provider breaks the backend" bug.
     if not _AUX_OR_CAPTURED:
-        _AUX_OR_BASE = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+        _AUX_OR_BASE = PROVIDER_CATALOG.get("openrouter", {}).get("base_url", "https://openrouter.ai/api/v1")
         _AUX_OR_KEY = os.environ.get("OPENROUTER_API_KEY", "")
         _AUX_OR_CAPTURED = True
     # Chat carrier base URL: ALWAYS repoint to the active provider. The `_set`
@@ -609,7 +609,7 @@ def _resolve_provider():
     # that inherited a stale OPENROUTER_BASE_URL) and the chat 401s. The original
     # OpenRouter carrier is preserved separately in _AUX_OR_BASE for embed/label.
     if prov.get("base_url"):
-        os.environ["OPENROUTER_BASE_URL"] = _config_scalar(prov["base_url"])
+        os.environ["CHAT_BASE_URL"] = _config_scalar(prov["base_url"])
     # Chat model is authoritative from the ACTIVE provider's block (OpenCode-style
     # provider/model nesting). Top-level `model:` is a legacy fallback when the
     # provider block declares no model (e.g. Ollama / pre-nesting configs).
@@ -625,7 +625,7 @@ def _resolve_provider():
             # the chat vendor's key. The OpenRouter key was already preserved in
             # _AUX_OR_KEY above (captured once), so embed/label keep working on
             # OpenRouter no matter how many times the chat provider changes.
-            os.environ["OPENROUTER_API_KEY"] = k
+            os.environ["CHAT_API_KEY"] = k
     _PROVIDER_HEADERS = prov.get("headers") or {}
     # OpenRouter-specific reliability (only applied to OpenRouter requests, so
     # other OpenAI-compatible providers are unaffected): model fallbacks (the
@@ -947,8 +947,8 @@ HOT_RELOAD = os.environ.get("MNEME_HOT_RELOAD", "1") == "1"
 # aggregator. Provider connection details come from the config `providers:` block
 # or env vars (OPENROUTER_BASE_URL / OPENROUTER_API_KEY / model names).
 MNEME_BACKEND = os.environ.get("MNEME_BACKEND", "ollama")
-OR_API_KEY    = os.environ.get("OPENROUTER_API_KEY", "")
-OR_BASE_URL   = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+OR_API_KEY    = os.environ.get("CHAT_API_KEY") or os.environ.get("OPENROUTER_API_KEY", "")
+OR_BASE_URL   = os.environ.get("CHAT_BASE_URL") or os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
 
 
 def _aux_key(ke: str) -> str:
@@ -12078,8 +12078,8 @@ if FLASK_OK:
             # Keep the flat env in sync with the globals so a self-restart (which
             # inherits os.environ) re-resolves to THIS provider instead of a stale
             # OPENROUTER_BASE_URL leaked from the previous provider.
-            os.environ["OPENROUTER_BASE_URL"] = OR_BASE_URL
-            os.environ["OPENROUTER_API_KEY"] = OR_API_KEY
+            os.environ["CHAT_BASE_URL"] = OR_BASE_URL
+            os.environ["CHAT_API_KEY"] = OR_API_KEY
         MODEL = model
         os.environ["MNEME_MODEL"] = model
         os.environ["MNEME_PROVIDER"] = name
@@ -12385,9 +12385,26 @@ if FLASK_OK:
 
     @app.route("/overview/restart", methods=["POST"])
     def overview_restart():
-        port = int((request.get_json(force=True) or {}).get("port", 0))
+        data = request.get_json(force=True) or {}
+        port = int(data.get("port", 0))
         if not port:
             return _cors_response({"error": "missing port"}, status=400)
+        wake = bool(data.get("wake", False))
+        wake_message = (data.get("wake_message") or "").strip() or "The system has restarted. Continue your task or report."
+        session_id = (data.get("session_id") or "").strip()
+        if wake:
+            try:
+                inst_dir = os.path.join(_instances_root(), str(port))
+                os.makedirs(inst_dir, exist_ok=True)
+                wake_path = os.path.join(inst_dir, "restart_wake.json")
+                with open(wake_path, "w", encoding="utf-8") as wf:
+                    json.dump({
+                        "session_id": session_id,
+                        "wake_message": wake_message,
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                    }, wf)
+            except Exception as _we:
+                print(f"[WAKE][WARN] failed to write wake marker for port {port}: {_we}", flush=True)
         is_self = (port == PORT)
         def _spawn():
             if _systemd_restart(port):
@@ -12408,7 +12425,7 @@ if FLASK_OK:
             threading.Thread(target=lambda: (time.sleep(0.6), _spawn()), daemon=True).start()
         else:
             _spawn()
-        return _cors_response({"ok": True, "port": port, "restarting": True})
+        return _cors_response({"ok": True, "port": port, "restarting": True, "wake": wake})
 
     @app.route("/shutdown", methods=["POST"])
     def shutdown():
@@ -14637,6 +14654,113 @@ _init_harness()
 print(f"[mokv] Mneme ready. model={MODEL} chunks={len(_id_map)} db={DB_PATH}",
       flush=True)
 
+def _consume_restart_wake():
+    """One-shot post-restart active wake-up.
+    If <instances>/<PORT>/restart_wake.json exists, delete it immediately
+    (preventing any crash loop) and fire one internal chat turn once the
+    server is listening, saving the reply to conversations.db."""
+    root = os.path.join(DB_DIR, "instances")
+    if not os.path.isdir(root) and CHUNK_DIR:
+        alt = os.path.join(os.path.dirname(CHUNK_DIR), "instances")
+        if os.path.isdir(alt):
+            root = alt
+    wake_path = os.path.join(root, str(PORT), "restart_wake.json")
+    if not os.path.isfile(wake_path):
+        return
+    try:
+        with open(wake_path, "r", encoding="utf-8") as wf:
+            payload = json.load(wf)
+    except Exception as _e:
+        print(f"[WAKE][WARN] unreadable wake marker {wake_path}: {_e}", flush=True)
+        payload = None
+    finally:
+        try:
+            os.remove(wake_path)
+        except OSError:
+            pass
+    if not isinstance(payload, dict):
+        return
+    wake_message = (payload.get("wake_message") or "").strip() or "The system has restarted. Continue your task or report."
+    session_id = (payload.get("session_id") or "").strip()
+
+    def _run_wake():
+        # Wait for Flask to start listening
+        health_url = f"http://127.0.0.1:{PORT}/health"
+        ready = False
+        for _ in range(60):
+            try:
+                r = requests.get(health_url, timeout=1.5)
+                if r.status_code == 200:
+                    ready = True
+                    break
+            except Exception:
+                pass
+            time.sleep(0.5)
+        if not ready:
+            print("[WAKE][ERROR] server did not become ready in time; skipping wake-up", flush=True)
+            return
+
+        # Resolve session_id and existing messages from conversations.db
+        sid = session_id
+        msgs = []
+        cpath = os.path.join(DB_DIR, "conversations.db")
+        try:
+            conn = sqlite3.connect(cpath)
+            conn.execute("PRAGMA busy_timeout = 5000")
+            if not sid:
+                row = conn.execute("SELECT id, messages FROM conversations ORDER BY updated_at DESC LIMIT 1").fetchone()
+            else:
+                row = conn.execute("SELECT id, messages FROM conversations WHERE id=?", (sid,)).fetchone()
+            if row:
+                sid = row[0]
+                try:
+                    msgs = json.loads(row[1] or "[]")
+                except Exception:
+                    msgs = []
+            conn.close()
+        except Exception as _ce:
+            print(f"[WAKE][WARN] could not read conversations.db: {_ce}", flush=True)
+
+        wake_user_msg = {"role": "user", "content": f"[SYSTEM RESTART] {wake_message}"}
+        req_msgs = list(msgs) + [wake_user_msg]
+        print(f"[WAKE] firing post-restart wake-up for session={sid or 'default'}", flush=True)
+        try:
+            resp = requests.post(
+                f"http://127.0.0.1:{PORT}/v1/chat/completions",
+                json={
+                    "model": MODEL,
+                    "messages": req_msgs,
+                    "stream": False,
+                    "conversation_id": sid or "default",
+                },
+                timeout=180,
+            )
+            if resp.status_code != 200:
+                print(f"[WAKE][ERROR] wake-up call returned HTTP {resp.status_code}: {resp.text[:200]}", flush=True)
+                return
+            body = resp.json()
+            reply = (((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            if sid and reply:
+                try:
+                    conn = sqlite3.connect(cpath)
+                    conn.execute("PRAGMA busy_timeout = 5000")
+                    updated = req_msgs + [{"role": "assistant", "content": reply}]
+                    now = datetime.now(timezone.utc).isoformat()
+                    conn.execute(
+                        "UPDATE conversations SET messages=?, updated_at=? WHERE id=?",
+                        (json.dumps(updated), now, sid),
+                    )
+                    conn.commit()
+                    conn.close()
+                except Exception as _ue:
+                    print(f"[WAKE][WARN] failed to save wake reply to conversations.db: {_ue}", flush=True)
+            print(f"[WAKE] completed session={sid or 'default'} reply_chars={len(reply)}", flush=True)
+        except Exception as _re:
+            print(f"[WAKE][ERROR] wake-up request failed: {_re}", flush=True)
+
+    threading.Thread(target=_run_wake, daemon=True, name="mneme-restart-wake").start()
+
+
 if __name__ == "__main__":
     if FLASK_OK:
         _register_self()
@@ -14645,6 +14769,7 @@ if __name__ == "__main__":
         _enqueue(_gc_images)   # startup sweep (grace period still applies)
         _start_gc_loop()       # periodic sweep
         _start_reembed_loop()  # drain pending_embed backlog + self-heal
+        _consume_restart_wake()  # one-shot post-restart wake-up if requested
         # Bind to localhost by default. Mneme's proxy has no auth unless a user
         # is configured (mneme.auth — a users file in the gateway config dir);
         # it exposes `bash`, `write`, filesystem reads and arbitrary MCP tools —
