@@ -165,42 +165,52 @@ class TestStartScript(unittest.TestCase):
             return f.read()
 
     def test_main_start_script_unsets_models_instead_of_exporting(self):
-        """The start script must CLEAR inherited model env vars, not export them,
-        so the config's top-level model:/embed_model:/label_model: keys are
-        authoritative. Exporting lets a stale env lock the proxy onto an old
-        model (the add/reconfigure stale-model bug)."""
+        """The start script must CLEAR inherited CHAT model vars, not export them,
+        so the config's top-level model: key stays authoritative. BACKEND vars
+        (embed/label provider+model) are deliberately NOT cleared — they are
+        locked in backend.env and must survive every restart unchanged."""
         d = tempfile.mkdtemp()
         p = setup.write_start_script(
             "ollama", {"model": "test-model", "embed_model": "test-embed",
                        "label_model": "test-label"}, 8080, d)
         body = self._body(p)
-        self.assertIn("unset MNEME_MODEL EMBED_MODEL LABEL_MODEL MNEME_INJECT_SYSTEM", body)
+        unset_lines = [ln for ln in body.splitlines() if ln.startswith("unset ")]
+        cleared = " ".join(unset_lines)
+        for var in ("MNEME_MODEL", "MNEME_PROVIDER", "MNEME_INJECT_SYSTEM"):
+            self.assertIn(var, cleared)
+        for var in ("EMBED_MODEL", "LABEL_MODEL", "EMBED_PROVIDER", "LABEL_PROVIDER"):
+            self.assertNotIn(var, cleared)
         self.assertNotIn("export MNEME_MODEL=", body)
 
     def test_openrouter_start_script_unsets_models(self):
-        """OpenRouter's start script must also clear inherited model vars (it
+        """OpenRouter's start script must also clear inherited CHAT model vars (it
         previously left them unset, so a stale shell env leaked through and
-        overrode providers.openrouter.model)."""
+        overrode providers.openrouter.model). BACKEND vars stay locked."""
         d = tempfile.mkdtemp()
         p = setup.write_start_script(
             "openrouter", {"model": "test-model", "embed_model": "test-embed",
                            "label_model": "test-label"}, 8080, d)
         body = self._body(p)
-        # The unset line may carry extra vars (provider/backend pins); assert the
-        # intent — every model var is cleared — not an exact adjacency.
         unset_lines = [ln for ln in body.splitlines() if ln.startswith("unset ")]
         cleared = " ".join(unset_lines)
-        for var in ("MNEME_MODEL", "EMBED_MODEL", "LABEL_MODEL", "MNEME_INJECT_SYSTEM"):
+        for var in ("MNEME_MODEL", "MNEME_PROVIDER", "MNEME_INJECT_SYSTEM"):
             self.assertIn(var, cleared)
+        for var in ("EMBED_MODEL", "LABEL_MODEL"):
+            self.assertNotIn(var, cleared)
         self.assertNotIn("export MNEME_MODEL=", body)
 
     def test_instance_start_script_unsets_models(self):
         d = tempfile.mkdtemp()
         p = setup.write_instance_start_script(
             os.path.join(d, "8081"), d, 8081, "ollama", "test-model",
-            "test-embed", "ollama", "test-label", "ollama", "1", "0")
+            "test-embed", "ollama", "test-label", True, False, False)
         body = self._body(p)
-        self.assertIn("unset MNEME_MODEL EMBED_MODEL LABEL_MODEL MNEME_INJECT_SYSTEM", body)
+        unset_lines = [ln for ln in body.splitlines() if ln.startswith("unset ")]
+        cleared = " ".join(unset_lines)
+        for var in ("MNEME_MODEL", "MNEME_PROVIDER", "MNEME_INJECT_SYSTEM"):
+            self.assertIn(var, cleared)
+        for var in ("EMBED_MODEL", "LABEL_MODEL"):
+            self.assertNotIn(var, cleared)
         self.assertNotIn("export MNEME_MODEL=", body)
 
     def test_start_scripts_unset_inject_system(self):
@@ -217,7 +227,12 @@ class TestStartScript(unittest.TestCase):
             "e", "ollama", "l", "ollama", "1", "0")
         for p in (fresh, inst):
             body = self._body(p)
-            self.assertIn("unset MNEME_MODEL EMBED_MODEL LABEL_MODEL MNEME_INJECT_SYSTEM", body)
+            unset_lines = [ln for ln in body.splitlines() if ln.startswith("unset ")]
+            cleared = " ".join(unset_lines)
+            for var in ("MNEME_MODEL", "MNEME_PROVIDER", "MNEME_INJECT_SYSTEM"):
+                self.assertIn(var, cleared)
+            for var in ("EMBED_MODEL", "LABEL_MODEL"):
+                self.assertNotIn(var, cleared)
             self.assertNotIn("export MNEME_INJECT_SYSTEM=", body)
 
     def test_start_script_guards_against_killing_non_mneme(self):

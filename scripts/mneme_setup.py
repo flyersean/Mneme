@@ -1403,7 +1403,7 @@ def write_start_script(backend, models, port, instance_dir, provider="openrouter
             "# Source saved API key(s) unless already exported",
             f'if [ -f "{KEY_FILE}" ]; then export $(grep -v "^#" "{KEY_FILE}" | xargs) 2>/dev/null; fi',
             'export MNEME_BACKEND="openrouter"',
-            "unset MNEME_MODEL EMBED_MODEL LABEL_MODEL MNEME_PROVIDER EMBED_PROVIDER LABEL_PROVIDER MNEME_INJECT_SYSTEM",
+            "unset MNEME_MODEL MNEME_PROVIDER MNEME_INJECT_SYSTEM CHAT_BASE_URL CHAT_API_KEY",
         ]
     else:
         lines += [
@@ -1411,7 +1411,7 @@ def write_start_script(backend, models, port, instance_dir, provider="openrouter
             "# Models are read from this instance's mneme.yaml (top-level model:) —",
             "# clearing inherited values keeps the config authoritative and stops a",
             "# stale env var from locking an old model in.",
-            "unset MNEME_MODEL EMBED_MODEL LABEL_MODEL MNEME_INJECT_SYSTEM",
+            "unset MNEME_MODEL MNEME_PROVIDER MNEME_INJECT_SYSTEM CHAT_BASE_URL CHAT_API_KEY",
         ]
     lines += [
         f'export MNEME_CHUNK_DIR="{instance_dir}"',
@@ -1712,17 +1712,36 @@ def write_instance_start_script(instance_dir, db_dir, port, chat_backend, chat_m
         ]
     lines += [
         f'export MNEME_BACKEND="{chat_backend}"',
-        "# Models are read from this instance's mneme.yaml (top-level model:) —",
-        "# clearing inherited values keeps the config authoritative, so a stale env",
-        "# var from another instance/shell can't lock an old model or provider in.",
-        "unset MNEME_MODEL EMBED_MODEL LABEL_MODEL MNEME_INJECT_SYSTEM MNEME_PROVIDER EMBED_PROVIDER LABEL_PROVIDER MNEME_EMBED_BACKEND MNEME_LABEL_BACKEND OPENROUTER_BASE_URL",
+        "# Chat model/provider come from this instance's mneme.yaml (top-level model:) —",
+        "# clearing inherited CHAT values keeps the config authoritative, so a stale",
+        "# env var from another instance/shell can't lock an old chat model in.",
+        "# BACKEND (embed/label) values are deliberately NOT unset here: they are",
+        "# locked in backend.env below and must survive every restart unchanged.",
+        "unset MNEME_MODEL MNEME_PROVIDER MNEME_INJECT_SYSTEM CHAT_BASE_URL CHAT_API_KEY",
     ]
-    # Aux backends: only set when they differ from this instance's chat backend,
-    # so the embedder/labeler keep running where the DB originally set them up.
-    if embed_backend and embed_backend != chat_backend:
-        lines.append(f'export MNEME_EMBED_BACKEND="{embed_backend}"')
-    if label_backend and label_backend != chat_backend:
-        lines.append(f'export MNEME_LABEL_BACKEND="{label_backend}"')
+    # Backend lock file: embed/label provider+model choices live here, outside
+    # mneme.yaml, so a chat-provider change can never repoint them. Written only
+    # at proxy creation / manually / by an explicit user command — never by the
+    # running proxy. Read once at boot; immutable for the life of the process.
+    backend_env = os.path.join(instance_dir, "backend.env")
+    if not os.path.exists(backend_env):
+        _be_lines = [
+            "# Mneme BACKEND lock file — embed/label provider + model choices.",
+            "# Read once at startup. Never written by the running proxy.",
+            f"EMBED_PROVIDER={embed_backend or chat_backend}",
+            f"EMBED_MODEL={embed_model}",
+            f"LABEL_PROVIDER={label_backend or chat_backend}",
+            f"LABEL_MODEL={label_model}",
+            "",
+        ]
+        with open(backend_env, "w") as _bf:
+            _bf.write("\n".join(_be_lines))
+        os.chmod(backend_env, 0o644)
+    lines += [
+        "# Locked backend settings (embed/label provider + model). Sourced after",
+        "# ~/mneme/env so these win over anything inherited from the shell.",
+        f'if [ -f "{backend_env}" ]; then set -a; . "{backend_env}"; set +a; fi',
+    ]
     lines += [
         f'export MNEME_CHUNK_DIR="{instance_dir}"',
         f'export MNEME_PORT="{port}"',
