@@ -161,9 +161,18 @@ SHORT=$(git rev-parse --short HEAD)
 say "$COMMIT" > "$INST/$instance/DEPLOYED_COMMIT"
 
 # --- 5. Restart that one instance (never touches data/logs) -----------------
+# Prefer POST /overview/restart so the proxy's built-in post-restart wake-up
+# fires automatically; fall back to start_proxy.sh if the proxy is unreachable.
 say ""
 say "Restarting instance on port $instance ..."
-nohup setsid bash "$START" >> "$INST/$instance/restart.log" 2>&1 < /dev/null &
+if curl -fsS -m 5 -X POST "http://127.0.0.1:$instance/overview/restart" \
+    -H "Content-Type: application/json" \
+    -d "{\"port\": $instance}" >/dev/null 2>&1; then
+    say "Triggered clean restart + wake-up via POST /overview/restart."
+else
+    say "Proxy HTTP endpoint unreachable; falling back to $START ..."
+    nohup setsid bash "$START" >> "$INST/$instance/restart.log" 2>&1 < /dev/null &
+fi
 
 say ""
 say "================ DEPLOY SUMMARY ================"
