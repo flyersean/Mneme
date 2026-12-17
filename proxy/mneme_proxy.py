@@ -12384,7 +12384,7 @@ if FLASK_OK:
         port = int(data.get("port", 0))
         if not port:
             return _cors_response({"error": "missing port"}, status=400)
-        wake = bool(data.get("wake", False))
+        wake = bool(data.get("wake", True))
         wake_message = (data.get("wake_message") or "").strip() or "The system has restarted. Continue your task or report."
         session_id = (data.get("session_id") or "").strip()
         if wake:
