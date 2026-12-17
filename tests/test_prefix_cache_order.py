@@ -72,9 +72,12 @@ class _FakeStreamResp:
 class TestPrefixCacheOrder(unittest.TestCase):
     def setUp(self):
         mp._RUNTIME_HEAD_ONLY_SYSTEM.clear()
+        self._orig_prefix_cache_order = mp.PREFIX_CACHE_ORDER
+        mp.PREFIX_CACHE_ORDER = True
 
     def tearDown(self):
         mp._RUNTIME_HEAD_ONLY_SYSTEM.clear()
+        mp.PREFIX_CACHE_ORDER = self._orig_prefix_cache_order
 
     def test_trim_messages_preserves_tail_system_position(self):
         msgs = [
@@ -322,6 +325,45 @@ class TestPrefixCacheOrder(unittest.TestCase):
                                  ["system", "system", "user", "assistant", "user"])
         finally:
             mp._OR_STREAM = orig_stream
+
+    def test_default_off_hoists_mid_system_and_hot_reloads(self):
+        # Default is OFF (False): mid-conversation system messages are hoisted
+        # to the front of the prompt so models don't lose track of user turns.
+        self.assertFalse(self._orig_prefix_cache_order)
+        mp.PREFIX_CACHE_ORDER = False
+
+        captured = []
+
+        def fake_or(msgs, opts, tools=None, format_schema=None,
+                    max_tokens=-1, timeout=None, model=None, no_reasoning=False):
+            captured.append([dict(m) for m in msgs])
+            return {"content": "ok", "thinking": "", "tool_calls": [], "eval_count": 1, "done_reason": "stop"}
+
+        msgs = [
+            {"role": "system", "content": "FIXED"},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "system", "content": "TAIL_MEM"},
+            {"role": "user", "content": "u2"},
+        ]
+
+        with patch.object(mp, "_query_openrouter", side_effect=fake_or):
+            mp.query_model(msgs, temperature=0.1)
+            self.assertEqual([m["role"] for m in captured[-1]],
+                             ["system", "system", "user", "assistant", "user"])
+
+            # Hot-reload toggle ON via env + _refresh_runtime_constants
+            os.environ["MNEME_PREFIX_CACHE_ORDER"] = "1"
+            try:
+                mp._refresh_runtime_constants()
+                self.assertTrue(mp.PREFIX_CACHE_ORDER)
+                mp.query_model(msgs, temperature=0.1)
+                self.assertEqual([m["role"] for m in captured[-1]],
+                                 ["system", "user", "assistant", "system", "user"])
+            finally:
+                os.environ.pop("MNEME_PREFIX_CACHE_ORDER", None)
+                mp._refresh_runtime_constants()
+                self.assertFalse(mp.PREFIX_CACHE_ORDER)
 
 
 if __name__ == "__main__":

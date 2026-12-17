@@ -339,6 +339,7 @@ _CONFIG_ENV_MAP = {
     "runtime.credit_floor": "MNEME_CREDIT_FLOOR",
     "runtime.ask_reusable": "MNEME_ASK_REUSABLE",
     "runtime.deferred_intent_nudge": "MNEME_DEFERRED_INTENT_NUDGE",
+    "runtime.prefix_cache_order": "MNEME_PREFIX_CACHE_ORDER",
     "runtime.mind_route": "MNEME_MIND_ROUTE",
     "runtime.mind_stream_dir": "MNEME_MIND_STREAM_DIR",
     "novelty.min_dist": "MNEME_NOVELTY_MIN_DIST",
@@ -852,6 +853,7 @@ _RUNTIME_HOT_ENV_MAP = {
     "debug_dump": "MNEME_DEBUG_DUMP",
     "ask_reusable": "MNEME_ASK_REUSABLE",
     "deferred_intent_nudge": "MNEME_DEFERRED_INTENT_NUDGE",
+    "prefix_cache_order": "MNEME_PREFIX_CACHE_ORDER",
     "mind_route": "MNEME_MIND_ROUTE",
     "mind_stream_dir": "MNEME_MIND_STREAM_DIR",
     "credit_floor": "MNEME_CREDIT_FLOOR",
@@ -2662,7 +2664,7 @@ def _refresh_runtime_constants():
     global MAX_HISTORY_MESSAGES, CHAT_UI_MAX_MESSAGES, CHAT_TIMEOUT, OLLAMA_CHAT_TIMEOUT, FIRST_TOKEN_TIMEOUT, STALE_CHUNK_TIMEOUT
     global NON_STREAM_TIMEOUT, RETRY_ATTEMPTS, RETRY_BACKOFF_BASE, RETRY_BACKOFF_CAP
     global OR_REASONING_BUDGET, _MANDATORY_REASONING_MIN_BUDGET, OR_DEFAULT_MAX_TOKENS
-    global NOVELTY_MIN_DIST, ASK_REUSABLE, _DEFERRED_INTENT_NUDGE, CREDIT_FLOOR, BROWNOUT_RAM_PCT
+    global NOVELTY_MIN_DIST, ASK_REUSABLE, _DEFERRED_INTENT_NUDGE, PREFIX_CACHE_ORDER, CREDIT_FLOOR, BROWNOUT_RAM_PCT
     INJECT_MIN_SIMILARITY = float(os.environ.get("MNEME_INJECT_MIN_SIMILARITY", "0.45"))
     STRATEGY_MIN_SIMILARITY = float(os.environ.get("MNEME_STRATEGY_MIN_SIMILARITY", "0.40"))
     MAX_INJECTED_TOKENS = int(os.environ.get("MNEME_MAX_INJECTED_TOKENS", "6000"))
@@ -2707,6 +2709,7 @@ def _refresh_runtime_constants():
     OR_REASONING_BUDGET = os.environ.get("MNEME_REASONING_BUDGET", "auto")
     ASK_REUSABLE = os.environ.get("MNEME_ASK_REUSABLE", "1") not in ("0", "false", "False", "no")
     _DEFERRED_INTENT_NUDGE = os.environ.get("MNEME_DEFERRED_INTENT_NUDGE", "1") == "1"
+    PREFIX_CACHE_ORDER = os.environ.get("MNEME_PREFIX_CACHE_ORDER", "0") == "1"
 
 # Keyword fallback: when FAISS returns fewer than top_k hits, pad the result list
 # with SQLite LIKE-substring matches. OFF by default — substring hits carry no
@@ -2830,6 +2833,7 @@ _RUNTIME_MANDATORY_REASONING = set()
 # (via HTTP 400 self-heal, e.g. Mistral chat templates), so we automatically
 # hoist system messages to the head on retry and all subsequent turns.
 _RUNTIME_HEAD_ONLY_SYSTEM = set()
+PREFIX_CACHE_ORDER = os.environ.get("MNEME_PREFIX_CACHE_ORDER", "0") == "1"
 
 # Reasoning budget applied to a mandatory-reasoning model when a call asks for
 # NO reasoning (no_reasoning=True) — e.g. the terse yes/no self-report in
@@ -5777,6 +5781,15 @@ def _query_model_impl(messages: list, system: str = None, temperature: float = N
     
     # Auto-chunk oversized messages before they bloat conversation history
     msgs = _chunk_large_messages(msgs)
+
+    # Prefix-cache message ordering (runtime.prefix_cache_order, default OFF).
+    # When OFF (default), hoist mid-conversation system messages (injected memory,
+    # skills, directives) to the front so models that anchor poorly on mid-turn
+    # system messages keep full track of the user's request. When ON, leave them
+    # right before the last user message so [fixed system + history] stays
+    # byte-identical across turns for provider prefix caching.
+    if not PREFIX_CACHE_ORDER and _has_mid_system(msgs):
+        msgs = _hoist_system_messages(msgs)
     
     # Sampling defaults come from env/config, then per-model overrides from the
     # config `models:` block (keyed by the exact model name). Explicit per-call

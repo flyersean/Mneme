@@ -411,6 +411,15 @@ runtime:
   # coding/studying agent that edits its own files can't re-enable live edits.
   # Choose "lock" when you're running an agent that might edit Mneme itself.
   hot_reload: true
+  # Prefix-cache message ordering (hot-reloadable).
+  # false (default): hoist injected memory/skills/directives system messages to
+  #   the front of the prompt (classic layout).
+  # true: keep injected system messages mid-conversation right before the latest
+  #   user turn so the [fixed system + prior history] prefix stays byte-identical
+  #   across turns. Turning this on may help reduce token usage/cost via provider
+  #   prompt caching on some models, but can hurt performance (e.g. mid-turn
+  #   context loss in tool loops) on some models.
+  prefix_cache_order: false
 
 # Logging — the proxy owns its own log at $MNEME_CHUNK_DIR/proxy.log (append mode,
 # so re-runs and restarts don't wipe it). `max_entries` caps EVERY log the proxy
