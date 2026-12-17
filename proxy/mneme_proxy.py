@@ -286,8 +286,6 @@ _CONFIG_ENV_MAP = {
     "caps.db_msg_cap": "MNEME_DB_MSG_CAP",
     "caps.compress_threshold": "MNEME_COMPRESS_THRESHOLD",
     "caps.compress_max_tok": "MNEME_COMPRESS_MAX_TOK",
-    "caps.context_triage": "MNEME_CONTEXT_TRIAGE",
-    "caps.triage_min_chars": "MNEME_TRIAGE_MIN_CHARS",
     "caps.max_tool_forward": "MNEME_MAX_TOOL_FORWARD",
     "caps.tool_followup_tokens": "MNEME_TOOL_FOLLOWUP_TOKENS",
     "caps.max_server_rounds": "MNEME_MAX_SERVER_ROUNDS",
@@ -5734,9 +5732,6 @@ def _query_model_impl(messages: list, system: str = None, temperature: float = N
         keep_n = max(1, MAX_HISTORY_MESSAGES - len(sys_idxs))
         keep_idxs = sys_idxs | set(nonsys_idxs[-keep_n:])
         trimmed = [m for i, m in enumerate(trimmed) if i in keep_idxs]
-    if os.environ.get("MNEME_CONTEXT_TRIAGE", "0") == "1":
-        from mneme.triage import triage_messages as _triage_messages
-        trimmed, _triage_stats = _triage_messages(trimmed)
     msgs = []
     if system:
         msgs.append({"role": "system", "content": system})
